@@ -675,7 +675,7 @@ def kvasir_status(running: list[printer.Printer], tool: Path | None,
             if probe.address else [])
         mine = [p for p in on if probe.held_by(p, alone_on_usb, alone_on_net)]
         on = [p for p in on if p not in mine]
-        print(f"Kvasir probe {probe.serial}: " +
+        print(f"Kvasir probe {probe.serial or '(serial number not known)'}: " +
               "; ".join(places) + ("" if mine else ": no printer on it"))
         for p in mine:
             printed(p, probe.same_protocol if probe.address else None)

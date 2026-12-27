@@ -757,7 +757,7 @@ def debug_probes_on_usb(root: Path = Path("/sys/bus/usb/devices")) -> list[tuple
 
 def debug_probes_on_net(tool: Path) -> list[dict] | None:
     """What answers a search for Kvasir probes on the network, asked through the tree's uc_log_probe_tool (`list
-    --json`: one datagram, no session with any probe); None when the tool is not built or fails."""
+    --json`: one question, no session with any probe); None when the tool is not built or fails."""
     if not tool.is_file():
         return None
     try:
@@ -777,7 +777,9 @@ def debug_probes(usb: list[tuple[str, str, str]], net: list[dict] | None) -> lis
         found[serial] = DebugProbe(serial, usb=where, product=product)
     for row in net or []:
         serial = str(row.get("serial", "")).upper()
-        found[serial] = found.get(serial, DebugProbe(serial))._replace(
+        # no serial number: the probe says of itself what the tool does not know - one entry an address then
+        key = serial or f"{row.get('address', '')}:{row.get('control_port', 0)}"
+        found[key] = found.get(key, DebugProbe(serial))._replace(
             name=str(row.get("name", "")), address=str(row.get("address", "")),
             control_port=int(row.get("control_port", 0)), sessions=row.get("sessions"),
             build=str(row.get("build", "")), same_protocol=bool(row.get("same_protocol", True)))

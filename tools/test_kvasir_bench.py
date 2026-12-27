@@ -2685,6 +2685,15 @@ class DebugProbesListed(unittest.TestCase):
         self.assertEqual([(p.serial, p.usb, p.address, p.sessions)
                          for p in only_usb], [("0BADF00D", "1-10", "", None)])
 
+    def test_two_probes_that_tell_no_serial_number_are_two(self):
+        newer = [dict(self.NET, serial="", name=name, address=address, same_protocol=False)
+                 for name, address in (("a", "192.0.2.8"), ("b", "192.0.2.9"))]
+        self.assertEqual([(p.serial, p.name, p.address) for p in printer.debug_probes([], newer)],
+                         [("", "a", "192.0.2.8"), ("", "b", "192.0.2.9")])
+        said = "\n".join(self.status([], [], newer))
+        self.assertIn(
+            "Kvasir probe (serial number not known): at 192.0.2.9 as b", said)
+
     def status(self, running, usb, net):
         rows = [printer_row(100 + i, ["uc_log_printer", *argv])
                 for i, argv in enumerate(running)]
