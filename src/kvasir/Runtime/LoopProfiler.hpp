@@ -4,7 +4,7 @@
 // slips and busy share, logged by LoopReport.
 //
 //     struct LoopProfile {
-//         using TimeSource = Kvasir::Profile::DwtCyclesAt<HW::ClockSpeed>;   // M33/M4; SystickCycles<..> on M0+
+//         using TimeSource = Kvasir::Profile::DwtCyclesAt<HW::clockSpeedValue>;   // M33/M4; SystickCycles<..> on M0+
 //         static constexpr auto turnBudget = 1ms;                            // a turn longer than this is a slip
 //     };
 //     template<>

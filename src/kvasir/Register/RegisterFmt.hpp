@@ -15,8 +15,8 @@
 // log row of util.cmake force-includes it into every C++ TU of a log variant (`-include`, next to
 // KVASIR_LOG_FORMATTERS), so no chip or driver header names it and a variant without the log never parses it. A
 // register is no reflectable struct (svd_converter emits `glaze_reflect = false`): in a TU without this header a
-// logged register does not compile ("implicit instantiation of undefined template remote_fmt::formatter<R>") instead
-// of printing through a reflection formatter with other text.
+// logged register does not compile ("R has no remote_fmt::formatter") instead of printing through a reflection
+// formatter with other text.
 //
 // KVASIR_LOG_FORMATTERS: set with the log (util.cmake, LOG TRUE) and by host tests that check formatters.
 #if defined(KVASIR_LOG_FORMATTERS) && __has_include("remote_fmt/remote_fmt.hpp")

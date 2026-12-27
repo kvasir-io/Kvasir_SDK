@@ -155,6 +155,22 @@
     #define KVASIR_HOT_FUNC
 #endif
 
+// KVASIR_WARM_FUNC: a small function that the hot ones call out of line. With HOT_FUNCS ram it stays in flash all the
+// same, and what the RAM code calls there is little but scattered: a set of the RP2350's XIP cache holds two lines
+// (RP2350 datasheet 4.4.1), and whether three of these functions' lines meet in one is an accident of their addresses,
+// drawn again by every change anywhere in the image. The image's WARM_FUNCS option (target_configure_kvasir) places them:
+//   off  the default: the attribute is empty and the image is the same as without it;
+//   ram  beside the hot functions (input section .hotfunc.warm, copied from flash with .data), at the cost of their size
+//        in RAM.
+// For a function called with every frame, bus transaction or pass. As with KVASIR_HOT_FUNC: a speed placement, not a RAM
+// function, and empty with gcc. <target>_warm.txt names the flash functions that the RAM code calls and nobody marked;
+// cmake/tools/warm_funcs.py --accepted holds it against a list, for CI.
+#if defined(__clang__) && defined(KVASIR_WARM_FUNCS_RAM)
+    #define KVASIR_WARM_FUNC gnu::section(".hotfunc.warm")
+#else
+    #define KVASIR_WARM_FUNC
+#endif
+
 // The first statement of every KVASIR_RAM_FUNC_ATTRIBUTES function. It costs no instruction: a label
 // whose address goes into the non-loaded section kvasir_ram_funcs (linker/common.ld). The label
 // travels with the code, so it names where the compiler really put the function, and the post-link

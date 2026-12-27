@@ -59,6 +59,12 @@ function(kvasir_device_test_ctests name)
                                                         ${_target})
         set_tests_properties(device.${name}.${v}.build PROPERTIES FIXTURES_SETUP device.${name}.${v} LABELS
                                                                   "device;device_build")
+        # one test at a time through one probe: the tree's Kvasir debug probe, else its J-Link
+        if(KVASIR_DEBUG_PROBE)
+            set(_probe_lock "debug_probe:${KVASIR_DEBUG_PROBE}")
+        else()
+            set(_probe_lock "jlink:${JLINK_PROBE}${JLINK_IP}")
+        endif()
         add_test(
             NAME device.${name}.${v}
             COMMAND ${Python3_EXECUTABLE} -B ${KVASIR_ROOT}/tools/kvasir_test.py run ${CMAKE_BINARY_DIR} ${_target}
@@ -70,7 +76,7 @@ function(kvasir_device_test_ctests name)
                        SKIP_RETURN_CODE
                        77
                        RESOURCE_LOCK
-                       "jlink:${JLINK_PROBE}${JLINK_IP}"
+                       "${_probe_lock}"
                        TIMEOUT
                        ${_ctest_timeout}
                        FIXTURES_REQUIRED

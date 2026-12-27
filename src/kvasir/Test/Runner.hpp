@@ -101,7 +101,9 @@ struct Runner {
     /// No run to go on with: READY, then the host's request if one comes within hostWait - else everything.
     static RunState waitForHost(RunState const& s) {
         logReady(s);
-        if(AnnouncedReset::printerListening() || AnnouncedReset::waitForPrinter(3'000'000)) {
+        if(AnnouncedReset::printerListening()
+           || AnnouncedReset::waitForPrinter(std::chrono::seconds{3}))
+        {
             auto const until = Clock::now() + Config::hostWait;
             while(Clock::now() < until) {
                 auto const r = Detail::copy(kvasir_test_request);
@@ -121,7 +123,7 @@ struct Runner {
             if(d.judged) { Engine::afterTable[d.judgedIndex](s, *d.judged, evidence); }
             // a printer that heard the reset is away for its pause: the next reset must not fall into its reconnect
             if((s.flags & RunState::printerListening) != 0) {
-                (void)AnnouncedReset::waitForPrinter(3'000'000);
+                (void)AnnouncedReset::waitForPrinter(std::chrono::seconds{3});
             }
             break;
         case Detail::Start::noRun:

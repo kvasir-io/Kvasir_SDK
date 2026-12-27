@@ -46,6 +46,16 @@ CASES = [
     Case("DrivenByHand<Bus> while Bus extends the hook",
          "void f() { loop<Bus, Kvasir::Startup::DrivenByHand<Led, Bus>>(); }\n",
          ["also driven by", "twice a turn"]),
+    Case("control: an object of static storage, turned by the list",
+         "constinit Led led{};\nvoid f() { loop<Bus, Kvasir::Startup::Turned<led>>(); }\n",
+         []),
+    Case("Turned<object> that the application turns by hand as well",
+         "constinit Led led{};\nusing Entry = Kvasir::Startup::Turned<led>;\n"
+         "void f() { loop<Bus, Entry, Kvasir::Startup::DrivenByHand<Entry>>(); }\n",
+         ["also driven by", "twice a turn"]),
+    Case("Turned<object> of something without a turn()",
+         "constinit int number{};\nvoid f() { loop<Bus, Kvasir::Startup::Turned<number>>(); }\n",
+         ["Turned", "Object.turn()"]),
     Case("control: Health::Service<> with its binding",
          "template<> struct Kvasir::Health::SupervisorFor<Kvasir::Tag::User> { using type = ::Health; };\n"
          "void f() { (void)Kvasir::Startup::Detail::dispatch<Kvasir::Hook::MainLoop, Kvasir::Turn>(\n"

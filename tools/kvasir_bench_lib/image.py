@@ -12,6 +12,7 @@ from cxx_names import display_name  # noqa: E402  tools/: the one C++-name short
 from . import die
 
 SHF_EXECINSTR = 0x4
+STT_OBJECT = 1
 
 
 def tool(name: str) -> str:
@@ -82,13 +83,18 @@ class Image:
 
     @functools.cached_property
     def objects(self) -> list[Symbol]:
-        """The data objects (nm types bBdDrRvV with a size), demangled."""
+        """The data objects, demangled: the ELF's symbols of type OBJECT with a size, in a section the target holds.
+        Not by nm's letter: where RAM functions live in .data it is an executable section, and its variables are `t`
+        to nm. The ELF has the mangled names, nm the readable ones: joined by address and size."""
+        sections = self.parsed.sections
+        objects = {(s["value"], s["size"]) for s in self.parsed.symbols
+                   if s["type"] == STT_OBJECT and s["size"] and s["shndx"] < len(sections)
+                   and sections[s["shndx"]]["flags"] & kvasir_elf.SHF_ALLOC}
         table = []
         for line in self.demangled_nm.splitlines():
-            m = re.match(r"([0-9a-f]{8}) ([0-9a-f]{8}) [bBdDrRvV] (.+)$", line)
-            if m:
-                table.append(Symbol(int(m.group(1), 16),
-                             int(m.group(2), 16), m.group(3)))
+            m = re.match(r"([0-9a-f]{8}) ([0-9a-f]{8}) \S (.+)$", line)
+            if m and (place := (int(m.group(1), 16), int(m.group(2), 16))) in objects:
+                table.append(Symbol(*place, m.group(3)))
         return table
 
     @functools.cached_property

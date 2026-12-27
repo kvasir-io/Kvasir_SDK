@@ -252,6 +252,13 @@ kvasir_add_host_test(kvasir_test_health_logonly health_logonly_tests.cpp)
 kvasir_add_host_test(kvasir_test_health_recovery health_recovery_tests.cpp)
 kvasir_add_host_test(kvasir_test_health_service health_service_tests.cpp)
 kvasir_add_host_test(kvasir_test_health_link health_link_tests.cpp)
+# the default reaction, OnStarvation::StopFeeding, with a fatal start injected: as a release image (no uc_log) and with
+# the stub uc_log
+kvasir_add_host_test(kvasir_test_health_stop_feeding health_stop_feeding_tests.cpp)
+kvasir_add_host_test(kvasir_test_health_stop_feeding_logged health_stop_feeding_tests.cpp)
+target_include_directories(kvasir_test_health_stop_feeding_logged BEFORE
+                           PRIVATE ${CMAKE_CURRENT_LIST_DIR}/support/uc_log_stub)
+target_compile_definitions(kvasir_test_health_stop_feeding_logged PRIVATE USE_UC_LOG=1)
 # the one gated watchdog front alone (Health/WatchdogFront.hpp): which forms exist, each calls its body once
 kvasir_add_host_test(kvasir_test_watchdog_front watchdog_front_tests.cpp)
 kvasir_add_host_test(kvasir_test_image_check image_check_tests.cpp)
@@ -560,11 +567,10 @@ kvasir_add_host_test(kvasir_test_trace_cross trace_cross_tests.cpp LABELS cross_
 target_include_directories(kvasir_test_trace_cross PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../uc_log/src
                                                            ${CMAKE_CURRENT_SOURCE_DIR}/../uc_log/host)
 kvasir_add_host_test(kvasir_test_announced_reset announced_reset_tests.cpp)
-# the printer's side of the handshake, where the nested uc_log checkout is (its headers include each other)
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../uc_log/host/uc_log/printer/AnnouncedReset.hpp)
-    target_include_directories(kvasir_test_announced_reset PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../uc_log/src
-                                                                   ${CMAKE_CURRENT_SOURCE_DIR}/../uc_log/host)
-    target_compile_definitions(kvasir_test_announced_reset PRIVATE KVASIR_TEST_UC_LOG_PRINTER=1)
+# the host's side of the handshake, where the nested uc_log checkout is
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../uc_log/src/uc_log/host_rtt/AnnouncedReset.hpp)
+    target_include_directories(kvasir_test_announced_reset PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../uc_log/src)
+    target_compile_definitions(kvasir_test_announced_reset PRIVATE KVASIR_TEST_UC_LOG_HOST=1)
 endif()
 # announce() itself, as a firmware with uc_log has it: the watchdog it binds (AnnouncedReset::WatchdogFor) fed
 kvasir_add_host_test(kvasir_test_announced_reset_logged announced_reset_tests.cpp)
@@ -583,6 +589,8 @@ kvasir_add_host_test(kvasir_test_util_padding_free util_padding_free_tests.cpp)
 kvasir_add_host_test(kvasir_test_util_implicit_lifetime util_implicit_lifetime_tests.cpp)
 kvasir_add_host_test(kvasir_test_util_static_vector util_static_vector_tests.cpp)
 kvasir_add_host_test(kvasir_test_util_static_containers util_static_containers_tests.cpp)
+# Util/ContainerFamily.hpp: StaticContainers names the SDK containers, usable through a template over a family
+kvasir_add_host_test(kvasir_test_util_container_family util_container_family_tests.cpp)
 kvasir_add_host_test(kvasir_test_util_static_function util_static_function_tests.cpp LABELS threaded)
 # its interrupt model is a signal handler, raised from a second thread
 target_link_libraries(kvasir_test_util_static_function PRIVATE Threads::Threads)
@@ -714,6 +722,9 @@ kvasir_add_python_test(kvasir_test_check_ram_funcs ${CMAKE_CURRENT_LIST_DIR}/ram
 # silent on each (clang-only options once reached gcc and noted on every file); a missing toolchain is a skip
 kvasir_add_python_test(kvasir_test_runtime_lib_flags
                        ${CMAKE_CURRENT_LIST_DIR}/runtime_lib_flags/test_runtime_lib_flags.py LABELS tool)
+# KVASIR_WARM_FUNC: its place in RAM and the report of cmake/tools/warm_funcs.py, on images linked here with clang and
+# lld (a missing toolchain is a skip)
+kvasir_add_python_test(kvasir_test_warm_funcs ${CMAKE_CURRENT_LIST_DIR}/warm_funcs/test_warm_funcs.py LABELS tool)
 # cmake/tools/check_reset_entry.py (the post-link reset entry check): its instruction rules on hand-assembled code
 kvasir_add_python_test(kvasir_test_check_reset_entry ${CMAKE_CURRENT_LIST_DIR}/reset_entry/test_check_reset_entry.py
                        LABELS tool)
@@ -723,6 +734,10 @@ kvasir_add_python_test(kvasir_test_stack_bound ${CMAKE_CURRENT_LIST_DIR}/stack_b
 # cmake/jlink.cmake's J-Link Commander scripts: downloads and resets pinned byte for byte, connect.jlink attach only
 # (configure only, no JLinkExe)
 kvasir_add_python_test(kvasir_test_jlink_scripts ${CMAKE_CURRENT_LIST_DIR}/jlink_scripts/test_jlink_scripts.py LABELS
+                       tool)
+# cmake/probe.cmake, a tree whose board is on a Kvasir debug probe (KVASIR_DEBUG_PROBE): what each form means to the
+# printer, the tree's debug_probe.args, and flash_<image>, reset and connect run with a stand-in for uc_log_probe_tool
+kvasir_add_python_test(kvasir_test_probe_targets ${CMAKE_CURRENT_LIST_DIR}/probe_targets/test_probe_targets.py LABELS
                        tool)
 # cmake/tools/find_undefined_refs.py (the post-link undefined-symbol check) on ELF32 objects compiled here: exit codes,
 # --delete-on-failure (no compiler for ELF32 objects is a skip inside the test)

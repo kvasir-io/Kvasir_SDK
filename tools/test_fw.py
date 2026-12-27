@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tests of fw.py: the guard, the build-all filter (against the bash filter it replaced, as an oracle) and the
-stale-tree scan. A fake `cmake` on PATH prints a fixture and exits with a given code; nothing outside a temporary
-directory is read or written."""
+"""Tests of fw.py: the guard, the build-all filter (against the bash filter it replaced, as an oracle), the
+stale-tree scan and a tree's debug probe. A fake `cmake` on PATH prints a fixture and exits with a given code;
+nothing outside a temporary directory is read or written."""
 
 import io
 import os
@@ -430,6 +430,208 @@ class Config(unittest.TestCase):
         with self.assertRaises(SystemExit):
             fw.main(["config", "--compiler", "clang",
                     "--libs", "llvm", "suffixes"])
+
+
+# writes down its arguments and, like cmake, puts every -DNAME=value into the cache of the tree it is given
+FAKE_CMAKE_D = r'''#!/usr/bin/env python3
+import os, re, sys
+open(os.environ["FW_CMAKE_ARGS"], "a").write("\x1f".join(sys.argv[1:]) + "\n")
+cache = os.path.join(sys.argv[-1], "CMakeCache.txt")
+text = open(cache).read()
+for arg in sys.argv[1:-1]:
+    name, value = arg[2:].split("=", 1)
+    line = f"{name}:STRING={value}"
+    text, n = re.subn(rf"^{name}:[A-Z]*=.*$", line, text, flags=re.M)
+    text += "" if n else line + "\n"
+open(cache, "w").write(text)
+print("-- Configuring done")
+sys.exit(int(os.environ.get("FW_RC", "0")))
+'''
+
+
+class ProbeOfATree:
+    """A build tree with a cache, and a cmake that records its arguments and applies -D to that cache."""
+    command = ""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="fw_probe_")
+        self.tree = os.path.join(self.tmp, "build")
+        os.makedirs(self.tree)
+        cmake = os.path.join(self.tmp, "cmake")
+        with open(cmake, "w") as f:
+            f.write(FAKE_CMAKE_D)
+        os.chmod(cmake, os.stat(cmake).st_mode | stat.S_IXUSR)
+        self.args = os.path.join(self.tmp, "cmake_args")
+        self.env = dict(os.environ, PATH=self.tmp + os.pathsep +
+                        os.environ.get("PATH", ""), FW_CMAKE_ARGS=self.args)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def cache(self, text):
+        with open(os.path.join(self.tree, "CMakeCache.txt"), "w") as f:
+            f.write("CMAKE_GENERATOR:INTERNAL=Ninja\n" + text)
+
+    def cached(self, name="KVASIR_DEBUG_PROBE"):
+        with open(os.path.join(self.tree, "CMakeCache.txt")) as f:
+            return fw.typed_entry(f.read().split("\n"), name)
+
+    def run_fw(self, *args, rc=0):
+        r = subprocess.run([sys.executable, "-B", FW, self.command, "--tree", self.tree, *args],
+                           env=dict(self.env, FW_RC=str(rc)), capture_output=True, text=True)
+        ran = []
+        if os.path.exists(self.args):
+            with open(self.args) as f:
+                ran = [line.split("\x1f") for line in f.read().splitlines()]
+            os.unlink(self.args)
+        return r.returncode, r.stdout, r.stderr, ran
+
+
+class DebugProbe(ProbeOfATree, unittest.TestCase):
+    """Which probe a tree's board is on is written in its cache only: a `debug_probe=` given for a tree that exists
+    is applied and said (it was silently ignored, and the flash went through the J-Link), and a tree that is wiped
+    and configured again stays on its probe."""
+    command = "debug-probe"
+
+    def test_a_wish_that_differs_is_applied_and_said(self):
+        self.cache("KVASIR_DEBUG_PROBE:STRING=\n")
+        self.assertEqual(self.run_fw("--want", "usb"),
+                         (0, f"==> {self.tree}: on the Kvasir probe usb (was: its J-Link)\n", "",
+                          [["-DKVASIR_DEBUG_PROBE=usb", self.tree]]))
+        self.assertEqual(self.cached(), "usb")
+        self.assertEqual(self.run_fw("--want", "host:192.0.2.7:4000")[1],
+                         f"==> {self.tree}: on the Kvasir probe host:192.0.2.7:4000 (was: the Kvasir probe usb)\n")
+        self.assertEqual(self.run_fw("--want", "jlink"),
+                         (0, f"==> {self.tree}: on its J-Link (was: the Kvasir probe host:192.0.2.7:4000)\n", "",
+                          [["-DKVASIR_DEBUG_PROBE=", self.tree]]))
+        self.assertEqual(self.cached(), "")
+
+    def test_a_tree_older_than_the_variable(self):
+        self.cache("")
+        self.assertEqual(self.run_fw("--want", "net:bench")[1],
+                         f"==> {self.tree}: on the Kvasir probe net:bench (was: its J-Link)\n")
+        self.assertEqual(self.cached(), "net:bench")
+
+    def test_the_same_wish_and_no_wish_run_nothing(self):
+        self.cache("KVASIR_DEBUG_PROBE:STRING=usb:0BADF00D\n")
+        for args in ((), ("--want", ""), ("--want", "usb:0BADF00D")):
+            self.assertEqual(self.run_fw(*args), (0, "", "", []), args)
+        self.assertEqual(self.run_fw(
+            "--report"), (0, f"{self.tree}: on the Kvasir probe usb:0BADF00D\n", "", []))
+        self.assertEqual(self.run_fw("--report", "--want", "usb:0BADF00D")[1],
+                         f"{self.tree}: on the Kvasir probe usb:0BADF00D\n")
+        self.cache("KVASIR_DEBUG_PROBE:STRING=\n")
+        self.assertEqual(self.run_fw("--report", "--want", "jlink"),
+                         (0, f"{self.tree}: on its J-Link\n", "", []))
+
+    def test_a_value_of_no_form_never_reaches_the_cache(self):
+        self.cache("KVASIR_DEBUG_PROBE:STRING=usb\n")
+        for bad in ("usb:123", "probe", "192.0.2.7", "host:", "net:", "host:a b", "USB"):
+            code, out, err, ran = self.run_fw("--want", bad)
+            self.assertEqual((code, out, ran), (1, "", []), bad)
+            self.assertIn(f"fw.py debug-probe: '{bad}' names no Kvasir debug probe; it is one of: usb, usb:<serial, "
+                          "8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink", err)
+        self.assertEqual(self.cached(), "usb")
+
+    def test_a_tree_s_own_variable(self):
+        self.cache("KVASIR_DEBUG_PROBE:STRING=\nBOARD_B_DEBUG_PROBE:STRING=\n")
+        self.assertEqual(self.run_fw("--variable", "BOARD_B_DEBUG_PROBE", "--want", "usb")[3],
+                         [["-DBOARD_B_DEBUG_PROBE=usb", self.tree]])
+        self.assertEqual((self.cached(), self.cached(
+            "BOARD_B_DEBUG_PROBE")), ("", "usb"))
+        board = ("--variable", "BOARD_B_DEBUG_PROBE",
+                 "--board", "board B (b_, c_)")
+        self.assertEqual(self.run_fw(*board, "--report")
+                         [1], f"{self.tree}: board B (b_, c_) on the Kvasir probe usb\n")
+        self.assertEqual(self.run_fw(*board, "--want", "jlink")[1],
+                         f"==> {self.tree}: board B (b_, c_) on its J-Link (was: the Kvasir probe usb)\n")
+        self.assertEqual(self.run_fw(*board, "--first", "--before", "net")[1:3],
+                         ("net", f"==> {self.tree}: board B (b_, c_) on the Kvasir probe net as before "
+                          "(jlink: on its J-Link)\n"))
+
+    def test_a_failed_configure_is_shown(self):
+        self.cache("KVASIR_DEBUG_PROBE:STRING=\n")
+        code, out, err, _ = self.run_fw("--want", "usb", rc=1)
+        self.assertEqual(code, 1)
+        self.assertIn("-- Configuring done", out)
+        self.assertIn(
+            f"cmake -DKVASIR_DEBUG_PROBE=usb {self.tree} failed (1)", err)
+
+    def test_no_tree(self):
+        code, _, err, ran = self.run_fw("--want", "usb")
+        self.assertEqual((code, ran), (1, []))
+        self.assertIn("is not configured (no CMakeCache.txt)", err)
+
+    def test_the_first_configure_takes_the_wish_else_what_the_tree_said_before(self):
+        said = f"==> {self.tree}: on the Kvasir probe usb as before (jlink: on its J-Link)\n"
+        for args, value, note in ((("--want", "net"), "net", ""),
+                                  (("--want", "net", "--before", "usb"), "net", ""),
+                                  (("--before", "usb"), "usb", said),
+                                  (("--want", "jlink", "--before", "usb"), "", ""),
+                                  ((), "", ""), (("--want", "", "--before", ""), "", "")):
+            self.assertEqual(self.run_fw("--first", *args),
+                             (0, value, note, []), args)
+        self.assertEqual(self.run_fw("--first", "--want", "nonsense")[0], 1)
+        # what a hand-edited cache said: refused where it would be configured again, replaced by a wish
+        code, out, err, _ = self.run_fw("--first", "--before", "nonsense")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("'nonsense' names no Kvasir debug probe", err)
+        self.assertEqual(self.run_fw("--first", "--want", "jlink",
+                         "--before", "nonsense"), (0, "", "", []))
+
+
+class JLink(ProbeOfATree, unittest.TestCase):
+    """A hardware recipe of a tree on a J-Link needs the J-Link's name. Without one JLinkExe takes the only J-Link
+    plugged in, whatever board it is on; a name given for a tree that exists was ignored by the flash target, which
+    has the name it was configured with."""
+    command = "jlink"
+
+    def test_no_name_is_refused(self):
+        for text in ("", "JLINK_PROBE:STRING=\n", "JLINK_PROBE:STRING=\nJLINK_IP:STRING=\nKVASIR_DEBUG_PROBE:STRING=\n"):
+            self.cache(text)
+            for args in ((), ("--want", "")):
+                code, out, err, ran = self.run_fw(*args)
+                self.assertEqual((code, out, ran), (1, "", []), text)
+                self.assertIn(
+                    f"refused: {self.tree} names no J-Link for its board", err)
+                self.assertIn("just probe=<nickname or serial>", err)
+
+    def test_a_tree_that_says_where_its_board_is_passes(self):
+        for text in ("JLINK_PROBE:STRING=bench\n", "JLINK_IP:STRING=192.0.2.9\n", "KVASIR_DEBUG_PROBE:STRING=usb\n"):
+            self.cache(text)
+            self.assertEqual(self.run_fw(), (0, "", "", []), text)
+        self.cache("JLINK_PROBE:STRING=bench\n")
+        self.assertEqual(self.run_fw("--want", "bench"), (0, "", "", []))
+
+    def test_a_name_that_differs_is_applied_and_said(self):
+        self.cache("JLINK_PROBE:STRING=\n")
+        self.assertEqual(self.run_fw("--want", "My Probe"),
+                         (0, f"==> {self.tree}: on the J-Link 'My Probe' (was: none named)\n", "",
+                          [["-DJLINK_PROBE=My Probe", self.tree]]))
+        self.assertEqual(self.cached("JLINK_PROBE"), "My Probe")
+        self.assertEqual(self.run_fw("--want", "123456789")[1],
+                         f"==> {self.tree}: on the J-Link '123456789' (was: 'My Probe')\n")
+
+    def test_a_name_for_a_tree_on_a_debug_probe_is_refused(self):
+        self.cache(
+            "JLINK_PROBE:STRING=\nKVASIR_DEBUG_PROBE:STRING=usb:0BADF00D\n")
+        code, out, err, ran = self.run_fw("--want", "bench")
+        self.assertEqual((code, out, ran), (1, "", []))
+        self.assertIn(
+            f"refused: the J-Link 'bench' is named, and {self.tree} is on the Kvasir probe usb:0BADF00D", err)
+        self.assertEqual(self.cached("JLINK_PROBE"), "")
+
+    def test_a_failed_configure_is_shown(self):
+        self.cache("JLINK_PROBE:STRING=\n")
+        code, out, err, _ = self.run_fw("--want", "bench", rc=1)
+        self.assertEqual(code, 1)
+        self.assertIn("-- Configuring done", out)
+        self.assertIn(f"cmake -DJLINK_PROBE=bench {self.tree} failed (1)", err)
+
+    def test_no_tree(self):
+        code, _, err, ran = self.run_fw("--want", "bench")
+        self.assertEqual((code, ran), (1, []))
+        self.assertIn("is not configured (no CMakeCache.txt)", err)
 
 
 if __name__ == "__main__":

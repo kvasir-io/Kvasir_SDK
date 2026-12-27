@@ -5,6 +5,7 @@ import io
 import sys
 import types
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 import zlib
 from contextlib import redirect_stderr, redirect_stdout
@@ -66,7 +67,7 @@ class FakeBoard:
         self.memory = bytearray(0x100)
         self.pending, self.resets, self.flashes, self.writes = [], 0, 0, []
         self.ub = 0
-        self.firmware = "match"
+        self.another = None   # what the printer says against the image
         self.busy = 0   # the next accesses that meet an announced reset
 
     def _at(self, address):
@@ -130,8 +131,8 @@ class FakeBoard:
     def ub_count(self):
         return self.ub
 
-    def firmware_state(self):
-        return self.firmware
+    def another_image(self):
+        return self.another
 
 
 ALL_PASS = ["TEST|START|seq={seq}|n=3|of=3", "TEST|PASS|0|self.ok|12us", "TEST|EXPECT|1|1 > 2 failed: 1 vs 2",
@@ -412,7 +413,9 @@ class NoBoard(unittest.TestCase):
             mangled_nm = NM
 
         class FakeTree:
-            def __init__(self, build, target):
+            backend = "jlink"
+
+            def __init__(self, build, target, debug_probe, built, jlink, printer_bin):
                 self.probe, self.host, self.image = "nobody", "", FakeImage()
 
         orig = kt.trees.Tree
@@ -425,12 +428,65 @@ class NoBoard(unittest.TestCase):
         self.assertEqual(code, kt.EXIT_NO_BOARD)
         self.assertIn("not on USB", err.getvalue())
 
+    def test_a_debug_probe_matching(self):
+        usb = [("0BADF00D", "Kvasir probe", "1-10")]
+        self.assertTrue(kt.debug_probe_present("any", usb))
+        self.assertFalse(kt.debug_probe_present("any", []))
+        self.assertTrue(kt.debug_probe_present("0BADF00D", usb))
+        self.assertTrue(kt.debug_probe_present("0badf00d", usb))
+        self.assertFalse(kt.debug_probe_present("12345678", usb))
+        self.assertTrue(kt.debug_probe_present("", []),
+                        "on the network: counts as there, as a network J-Link")
+
+    def test_exit_77_for_a_probe_tree_whose_probe_is_not_on_usb(self):
+        """A tree configured for a Kvasir probe on USB (or --debug-probe usb) and none there: no board. The J-Links
+        on USB do not count for it, and the tree is asked for its probe with the option's value."""
+        class FakeImage:
+            mangled_nm = NM
+
+        asked = []
+
+        class FakeTree:
+            backend, usb_probe, probe, host = "probe", "any", "", ""
+            probe_text = "the Kvasir probe on USB"
+
+            def __init__(self, build, target, debug_probe, built, jlink, printer_bin):
+                asked.append((debug_probe, jlink, printer_bin))
+                self.image = FakeImage()
+
+        orig = kt.trees.Tree
+        kt.trees.Tree = FakeTree
+        try:
+            with redirect_stderr(io.StringIO()) as err:
+                code = kt.main(["run", "b", "t_sanitize", "--debug-probe", "usb"],
+                               usb=lambda: [("11111111", "J-Link", "")], kvasir_usb=lambda: [])
+        finally:
+            kt.trees.Tree = orig
+        self.assertEqual(code, kt.EXIT_NO_BOARD)
+        self.assertEqual(asked, [("usb", None, None)])
+        self.assertIn(
+            "kvasir_test: the Kvasir probe on USB is not there: no board, skipped", err.getvalue())
+
+    def test_the_probe_and_the_printer_are_options(self):
+        """As every command of kvasir_bench: --jlink names this call's J-Link, --printer-bin the printer."""
+        asked = []
+
+        def tree(*given):
+            asked.append(given)
+            return types.SimpleNamespace(backend="jlink", probe="B", host="", image=None)
+
+        with unittest.mock.patch.object(kt.trees, "Tree", tree), redirect_stderr(io.StringIO()):
+            code = kt.main(["run", "b", "t_sanitize", "--jlink",
+                           "B", "--printer-bin", "/p"], usb=lambda: [])
+        self.assertEqual(code, kt.EXIT_NO_BOARD)
+        self.assertEqual(asked, [("b", "t_sanitize", None, True, "B", "/p")])
+
     def test_list_exit_1_on_unlisted(self):
         class FakeImage:
             mangled_nm = NM
 
         class FakeTree:
-            def __init__(self, build, target):
+            def __init__(self, build, target, debug_probe, built, jlink, printer_bin):
                 self.image = FakeImage()
 
         orig = kt.trees.Tree
@@ -443,6 +499,82 @@ class NoBoard(unittest.TestCase):
         self.assertEqual(code, kt.EXIT_FAIL)
         self.assertIn(
             "unlisted.forgotten is defined but not listed", out.getvalue())
+
+
+class BuiltBeforeRead(unittest.TestCase):
+    """A run that builds (no --no-build, no --no-flash) reads the tests and the build id of the image it builds, not of
+    the ELF that was in the tree before: the READY line of a freshly built image said another build id than the one
+    read before the build, and the run was refused as a stale board (exit 4)."""
+
+    def run_main(self, *extra, refused=False):
+        class Image:
+            def __init__(self, nm, build_id):
+                self.mangled_nm, self.build_id = nm, build_id
+
+        events = []
+
+        class FakeTree:
+            backend, usb_probe, probe, host = "probe", "", "", ""
+
+            def __init__(self, build, target, debug_probe, built, jlink, printer_bin):
+                self.image = Image("old nm", "1111111111111111")
+
+        def built(tree):
+            events.append("build")
+            tree.image = Image(NM, "2222222222222222")
+
+        class FakeBoard:
+            def __init__(self, _tree, take_over):
+                events.append(("board", take_over))
+
+            def check_owner(self):
+                events.append("owner")
+                if refused:
+                    raise SystemExit(kt.EXIT_REFUSED)
+
+        seen = {}
+
+        def tests(board, nm, opts):
+            seen.update(nm=nm, build_id=opts.build_id, build=opts.build)
+            return kt.EXIT_OK, []
+        with unittest.mock.patch.object(kt.trees, "Tree", FakeTree), \
+                unittest.mock.patch.object(kt, "build_image", built), \
+                unittest.mock.patch.object(kt, "image_build_id", lambda tree: tree.image.build_id), \
+                unittest.mock.patch.object(kt, "PrinterBoard", FakeBoard), \
+                unittest.mock.patch.object(kt, "run_tests", tests):
+            code = kt.main(["run", "b", "t_sanitize", *extra],
+                           kvasir_usb=lambda: [])
+        return code, events, seen
+
+    def test_the_board_is_this_session_s_before_it_is_asked_whose_it_is(self):
+        """As every kvasir_bench command does: a run in a script detached from its claude is told by that later."""
+        order = []
+        board = kt.PrinterBoard(
+            types.SimpleNamespace(log_dir="the log directory"))
+        with unittest.mock.patch.object(kt.owners, "join_all", order.append), \
+                unittest.mock.patch.object(kt.printer, "check_owner", lambda _tree, take_over: order.append(take_over)):
+            board.check_owner()
+        self.assertEqual(order, ["the log directory", False])
+
+    def test_the_built_image_s_tests_and_build_id(self):
+        code, events, seen = self.run_main()
+        self.assertEqual(code, kt.EXIT_OK)
+        self.assertEqual(events, [("board", False), "owner", "build"])
+        self.assertEqual(
+            seen, {"nm": NM, "build_id": "2222222222222222", "build": False})
+
+    def test_no_build_and_no_flash_read_the_tree_s_elf(self):
+        for extra in (["--no-build"], ["--no-flash"]):
+            code, events, seen = self.run_main(*extra)
+            self.assertEqual((events, seen["nm"], seen["build_id"]), (
+                [("board", False), "owner"], "old nm", "1111111111111111"), extra)
+
+    def test_another_session_s_board_is_refused_before_the_build(self):
+        """The run flashes and resets: not on a board another session's printer or claim holds, unless --take-over."""
+        with self.assertRaises(SystemExit) as e:
+            self.run_main(refused=True)
+        self.assertEqual(e.exception.code, kt.EXIT_REFUSED)
+        self.assertEqual(self.run_main("--take-over")[1][0], ("board", True))
 
 
 class ArmImage(unittest.TestCase):
@@ -501,14 +633,33 @@ class ImageBuildId(unittest.TestCase):
         self.assertEqual(code, kt.EXIT_REFUSED)
 
     def test_printer_says_another_image(self):
-        """The printer does not decode a stale image's log: its firmware check refuses it before any request."""
+        """A stale image is refused by the printer's firmware check before any request."""
         clock = Clock()
         board = FakeBoard(clock, ALL_PASS, ["pass"] * 3)
-        board.firmware = "different"
+        board.another = "the board does not run this tree's fw"
         code, _, out = run(board, clock, flash=False)
         self.assertEqual(code, kt.EXIT_REFUSED)
-        self.assertIn("another image", out[-1])
+        self.assertIn("the board does not run this tree's fw", out[-1])
+        self.assertIn("flash it", out[-1])
         self.assertEqual((board.writes, board.resets), ([], 0))
+
+    def test_which_states_are_another_image(self):
+        """What the printer's status says of the board against the tree: "different" (its log is not decoded), and every
+        build known that is not the tree's - "earlier" is decoded with the files kept of the build before."""
+        board = object.__new__(kt.PrinterBoard)
+        board.tree = types.SimpleNamespace(target="fw")
+        board.session = types.SimpleNamespace(control=Path("control.sock"))
+        for state, build, another in (("match", 0x1111aaaa, False), ("match", 0x2222bbbb, True),
+                                      ("earlier", 0x2222bbbb,
+                                       True), ("different", None, True),
+                                      ("unchecked", None, False), ("unchecked",
+                                                                   0x1111aaaa, False),
+                                      ("unchecked", 0x2222bbbb, True)):
+            with self.subTest(state=state, build=build), \
+                    unittest.mock.patch.object(kt, "request", lambda *_, state=state, build=build, **__: {
+                        "firmware": {"state": state, "build": build}}), \
+                    unittest.mock.patch.object(kt.printer, "hex_build_id", lambda tree: "1111aaaa"):
+                self.assertEqual(board.another_image() is not None, another)
 
     def test_busy_board_waited_for(self):
         """An access during an announced reset is tried again (the image ran without the host and resets)."""

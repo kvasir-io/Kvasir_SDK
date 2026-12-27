@@ -8,7 +8,7 @@
 // 0x30) instead of booting or entering BOOTSEL. The DLL cannot be told not to, so the firmware and
 // the log printer (uc_log) agree that the probe stays off the chip while it resets:
 //
-//   firmware                                     printer (uc_log JLinkRttReader)
+//   firmware                                     printer (uc_log's reader)
 //   ------------------------------------------   ------------------------------------------------
 //                                                at each session start: finds `kvasir_announced_
 //                                                reset` in the map file; if the magic is there,
@@ -58,19 +58,29 @@
 // chip's fastest clock, above) and the reset follows it - a caller that leaves the reset to the watchdog (StopFeeding)
 // gets it one timeout after announce() returns, inside the printer's pause it asked for (timeout + 1 s). One feed a
 // poll: two feeds are at most one poll apart, microseconds against any watchdog's timeout.
+//
+// waitForPrinter() feeds it the same way. Its bound is the caller's: 3 s before a fatal reset (Panic.hpp's
+// beforeFatalReset), and a watchdog shorter than that would bite inside the wait - the unannounced reset the wait is
+// there to avoid. So nothing but its own bound ends this wait, and on a chip without the counter that is a count: each
+// poll then pauses for a counted time (Detail::PollPause) that outweighs the poll itself, whose work is a multiple of
+// what the ack wait's count assumes.
 
 #include "kvasir/Common/Tags.hpp"
-#include "kvasir/Health/HealthKey.hpp"   // AnnouncedResetKey: the watchdog's feed while announce() waits
+#include "kvasir/Health/HealthKey.hpp"   // AnnouncedResetKey: the watchdog's feed while the firmware waits
 #include "kvasir/Port/Capabilities.hpp"
 #include "kvasir/Port/Hooks.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 #ifdef __arm__
     #include "core/InterruptMask.hpp"
 #endif
 #ifdef __arm__
     #include "cortex_common/Debug.hpp"   // Core::haltingDebug(): DHCSR through the core package's registers
+    #include "cortex_common/Delay.hpp"   // Core::spinCycles(): the pause of a counted wait
 #endif
 
 /// A free-running microsecond counter, if the chip package has one (a weak definition there; chip_rp_common: the
@@ -83,8 +93,8 @@ extern "C" [[gnu::weak]] std::uint32_t kvasir_announced_reset_time_us();
 
 namespace Kvasir::AnnouncedReset {
 
-/// The image's chip watchdog, fed while announce() waits for the printer (the late-hook form, kvasir/Port/Hooks.hpp):
-/// the application binds it next to the watchdog's alias,
+/// The image's chip watchdog, fed while announce() and waitForPrinter() wait for the printer (the late-hook form,
+/// kvasir/Port/Hooks.hpp): the application binds it next to the watchdog's alias,
 ///
 ///     template<>
 ///     struct Kvasir::AnnouncedReset::WatchdogFor<Kvasir::Tag::User> { using type = ::Watchdog; };
@@ -152,11 +162,49 @@ namespace Detail {
         return hz;
     }
 
-    template<typename... Dep>
-    constexpr std::uint32_t pollsFor(std::uint64_t microseconds) {
-        return static_cast<std::uint32_t>(maxCoreHz<Dep...>() * microseconds / 1'000'000
-                                          / minCyclesPerPoll);
+    // What the chip's counter counts: microseconds in 32 bits. The polls compare in this type: no 64-bit arithmetic in
+    // the loops.
+    using CounterUs = std::chrono::duration<std::uint32_t, std::micro>;
+
+    // The longest wait, half the counter's range (35.8 min): the time gone by is known modulo that range (71.6 min), so
+    // a poll that comes late still sees the end. A longer wait is cut to it, one below zero is none.
+    inline constexpr CounterUs longestWait{1U << 31};
+
+    constexpr CounterUs counterUs(std::chrono::microseconds t) {
+        if(t <= std::chrono::microseconds::zero()) { return CounterUs::zero(); }
+        if(t >= longestWait) { return longestWait; }
+        return CounterUs{static_cast<std::uint32_t>(t.count())};
     }
+
+    // The polls that take at least `t` at the chip's fastest clock, `cyclesPerPoll` each; more than 32 bits hold are
+    // cut to that. The product fits 64 bits up to 8.5 GHz.
+    template<typename... Dep>
+    constexpr std::uint32_t pollsFor(CounterUs     t,
+                                     std::uint64_t cyclesPerPoll = minCyclesPerPoll) {
+        std::uint64_t const cycles = maxCoreHz<Dep...>() * t.count() / 1'000'000;
+        return static_cast<std::uint32_t>(
+          std::min<std::uint64_t>((cycles + cyclesPerPoll - 1) / cyclesPerPoll,
+                                  std::numeric_limits<std::uint32_t>::max()));
+    }
+
+    // The pause between two polls of waitForPrinterOn(), and the cycles it takes at least, which its count goes by. A
+    // poll's own work (the block's words, the feed, the deadline: tens of cycles) is small against it, so the count is
+    // near the time asked for: at the chip's fastest clock 1.5 times that on the Cortex-M0+ and 1.5 to 2.5 times on the
+    // Cortex-M4, by what a turn of spinCycles() takes there against the two cycles it is counted with (SUBS 1 and a
+    // taken B<cc> 2: DDI0484C Table 3-1; 1 and 1 + P, P 1 to 3: 100166 Table 3-1), and longer below that clock. 10 us
+    // at 100 MHz: short against any watchdog and against the printer.
+    struct PollPause {
+#ifdef __arm__
+        static constexpr std::uint32_t cycles = 1'000;
+
+        [[gnu::always_inline]] static void spin() { Kvasir::Core::spinCycles<cycles>(); }
+#else
+        // the host, RISC-V: no pause, the poll as announce() counts it
+        static constexpr std::uint32_t cycles = minCyclesPerPoll;
+
+        static constexpr void spin() {}
+#endif
+    };
 
     // PRIMASK set for its lifetime, the previous value back at the end: the core's IrqGuard (core/InterruptMask.hpp).
     // Elsewhere (the host, RISC-V) nothing.
@@ -175,7 +223,7 @@ namespace Detail {
         static constexpr void feed() {}
     };
 
-    // The bound watchdog's feed while announce() waits: the one place an AnnouncedResetKey is made.
+    // The bound watchdog's feed while the firmware waits for the printer: the one place an AnnouncedResetKey is made.
     template<typename Watchdog>
     struct FeedWatchdog {
         static_assert(
@@ -211,34 +259,35 @@ namespace Detail {
     }
 }   // namespace Detail
 
-/// ~0.5 s for the ack, ~0.1 s of grace, at the chip's fastest clock (see detail::minCyclesPerPoll).
-template<typename... Dep>
-constexpr Polls defaultPolls() {
-    return {Detail::pollsFor<Dep...>(500'000), Detail::pollsFor<Dep...>(100'000)};
-}
-
-/// The same waits in microseconds, for a chip with a running microsecond counter.
+/// The same waits as time, for a chip with a running microsecond counter.
 struct Waits {
-    std::uint32_t ackUs;
-    std::uint32_t graceUs;
+    std::chrono::microseconds ack;
+    std::chrono::microseconds grace;
 };
 
-inline constexpr Waits defaultWaits{500'000, 100'000};
+inline constexpr Waits defaultWaits{std::chrono::milliseconds{500}, std::chrono::milliseconds{100}};
+
+/// ~0.5 s for the ack, ~0.1 s of grace, at the chip's fastest clock (see Detail::minCyclesPerPoll).
+template<typename... Dep>
+constexpr Polls defaultPolls() {
+    return {Detail::pollsFor<Dep...>(Detail::counterUs(defaultWaits.ack)),
+            Detail::pollsFor<Dep...>(Detail::counterUs(defaultWaits.grace))};
+}
 
 namespace Detail {
     // A counter that has not moved for this long is taken as stopped (a timer whose tick is not set up).
-    inline constexpr std::uint64_t stillUs = 2'000;
+    inline constexpr CounterUs stillFor{2'000};
 
     // The counter, read out of line: wherever a wait is inlined (announce() into a fatal end, in a debug build), the
     // call through the pointer stays in AnnouncedReset, where the static stack bound's SDK note names its one target
     // (cmake/tools/stack_bound_default.txt, kvasir_announced_reset_time_us).
     [[gnu::noinline]] inline std::uint32_t readCounter(std::uint32_t (*now)()) { return now(); }
 
-    // One wait: `us` by the counter while it runs, else `polls` polls. A counter that has not moved after `still`
-    // polls (stillUs at the fastest clock) is taken as stopped and the polls decide.
+    // One wait: `atMost` by the counter while it runs, else `polls` polls. A counter that has not moved after `still`
+    // polls (stillFor at the fastest clock) is taken as stopped and the polls decide.
     struct Deadline {
         std::uint32_t (*now)();
-        std::uint32_t us;
+        CounterUs     atMost;
         std::uint32_t polls;
         std::uint32_t still;
         std::uint32_t start{now != nullptr ? readCounter(now) : 0};
@@ -250,7 +299,7 @@ namespace Detail {
                 auto const elapsed
                   = readCounter(now) - start;   // modulo 2^32: a wrap of the counter is fine
                 moving = moving || elapsed != 0;
-                if(moving) { return elapsed >= us; }
+                if(moving) { return CounterUs{elapsed} >= atMost; }
                 if(done >= still) { now = nullptr; }   // stopped: count from here on
             }
             return done++ >= polls;
@@ -262,28 +311,31 @@ enum class Field : std::uint8_t { magic, armed, request, ack };
 
 /// The `request` word: the sequence in bits 15:0 (never 0), the time the printer is asked to stay
 /// off the chip in bits 31:16, in 100 ms units (0 = the printer's default; at most 6553.5 s).
-inline constexpr std::uint32_t stayAwayUnitMs = 100;
+using StayAwayUnits = std::chrono::duration<std::uint32_t, std::deci>;
 
-constexpr std::uint32_t nextRequest(std::uint32_t previous,
-                                    std::uint32_t stayAwayMs) {
+constexpr std::uint32_t nextRequest(std::uint32_t             previous,
+                                    std::chrono::milliseconds stayAway) {
     std::uint32_t sequence = (previous + 1U) & 0xFFFFU;
     if(sequence == 0) { sequence = 1; }
-    auto const units = (stayAwayMs + stayAwayUnitMs - 1) / stayAwayUnitMs;
-    return (units > 0xFFFFU ? 0xFFFFU : units) << 16 | sequence;
+    constexpr StayAwayUnits most{0xFFFFU};
+    auto const units = stayAway <= std::chrono::milliseconds::zero() ? StayAwayUnits::zero()
+                     : stayAway >= most ? most
+                                        : std::chrono::ceil<StayAwayUnits>(stayAway);
+    return units.count() << 16 | sequence;
 }
 
 static_assert(nextRequest(0,
-                          0)
-                == 1
-              && nextRequest(0xFFFF,
-                             0)
-                   == 1
-              && nextRequest(5,
-                             9'400)
-                   == (94U << 16 | 6)
-              && nextRequest(1,
-                             1)
-                   == (1U << 16 | 2));
+                          {})
+              == 1);
+static_assert(nextRequest(0xFFFF,
+                          {})
+              == 1);
+static_assert(nextRequest(5,
+                          std::chrono::milliseconds{9'400})
+              == (94U << 16 | 6));
+static_assert(nextRequest(1,
+                          std::chrono::milliseconds{1})
+              == (1U << 16 | 2));
 
 /// The block's words through volatile accesses: what the firmware uses. A host test passes an
 /// access of its own to announceVia() and plays the printer in it.
@@ -310,12 +362,12 @@ struct VolatileAccess {
 /// once a poll of the waits - the bound one (WatchdogFor) by default, Detail::NoFeed where none is.
 template<typename Access,
          typename Feed = Detail::FeedOf<Access>>
-Outcome announceVia(Access const& access,
-                    bool          debugEnabled,
-                    Polls         polls,
-                    std::uint32_t stayAwayMs = 0,
-                    std::uint32_t (*nowUs)() = nullptr,
-                    Waits waits              = defaultWaits) {
+Outcome announceVia(Access const&             access,
+                    bool                      debugEnabled,
+                    Polls                     polls,
+                    std::chrono::milliseconds stayAway = {},
+                    std::uint32_t (*nowUs)()           = nullptr,
+                    Waits waits                        = defaultWaits) {
     if(!debugEnabled || access.load(Field::magic) != magicValue
        || access.load(Field::armed) != hostArmed)
     {
@@ -324,15 +376,18 @@ Outcome announceVia(Access const& access,
     // Interrupts masked while it waits: a busy interrupt load would stretch the grace past the host's pause and the
     // reset would fall into the host's reconnect. PRIMASK is put back for a caller that goes on.
     [[maybe_unused]] Detail::IrqMask const masked{};
-    std::uint32_t const request = nextRequest(access.load(Field::request), stayAwayMs);
+    std::uint32_t const request = nextRequest(access.load(Field::request), stayAway);
     access.store(Field::request, request);
-    std::uint32_t const still = Detail::pollsFor<Access>(Detail::stillUs);
-    for(Detail::Deadline ack{nowUs, waits.ackUs, polls.ack, still}; !ack.expired();) {
+    std::uint32_t const still = Detail::pollsFor<Access>(Detail::stillFor);
+    for(Detail::Deadline ack{nowUs, Detail::counterUs(waits.ack), polls.ack, still};
+        !ack.expired();)
+    {
         // every poll: the watchdog never runs out while the reset waits for its announcement
         Feed::feed();
         if(access.load(Field::ack) == request) {
             // the host closes its session after the ack: let it finish before the reset
-            for(Detail::Deadline grace{nowUs, waits.graceUs, polls.grace, still}; !grace.expired();)
+            for(Detail::Deadline grace{nowUs, Detail::counterUs(waits.grace), polls.grace, still};
+                !grace.expired();)
             {
                 Feed::feed();
                 // a volatile read per pass, so the loop is not optimised away
@@ -346,36 +401,41 @@ Outcome announceVia(Access const& access,
 
 template<typename... Dummy>
     requires(sizeof...(Dummy) == 0)
-inline Outcome announceOn(Block volatile& block,
-                          bool            debugEnabled,
-                          Polls           polls,
-                          std::uint32_t   stayAwayMs = 0) {
+inline Outcome announceOn(Block volatile&           block,
+                          bool                      debugEnabled,
+                          Polls                     polls,
+                          std::chrono::milliseconds stayAway = {}) {
     // the feed named through Dummy, as announce(): a call that depends on nothing of the template would look the binding
     // up where this header is read, before any image's WatchdogFor - and keep that answer (no feed) for the whole unit
     return announceVia<VolatileAccess, Detail::FeedOf<Dummy...>>(VolatileAccess{block},
                                                                  debugEnabled,
                                                                  polls,
-                                                                 stayAwayMs);
+                                                                 stayAway);
 }
 
 inline bool printerListeningOn(Block const volatile& block) {
     return block.magic == magicValue && block.armed == hostArmed;
 }
 
-// Timed by the microsecond counter while it runs (as announce()'s waits), else counted polls: a poll of this loop
-// costs far more than detail::minCyclesPerPoll (measured on an RP2040 sanitize image at 125 MHz: a 3 s count took
-// ~23 s), so the polls are only the fallback.
-template<typename... Dep>
-inline bool waitForPrinterOn(Block const volatile& block,
-                             std::uint32_t         microseconds,
+// Timed by the microsecond counter while it runs (as announce()'s waits), else counted polls, each with a Pause: a poll
+// of this loop alone costs many times Detail::minCyclesPerPoll (measured on an RP2040 sanitize image at 125 MHz: a 3 s
+// count of bare polls took ~23 s). The bound watchdog is fed once a poll, as in announceVia(): it would bite inside a
+// wait longer than its timeout, and that reset is announced to nobody.
+template<typename Pause = Detail::PollPause,
+         typename... Dep>
+inline bool waitForPrinterOn(Block const volatile&     block,
+                             std::chrono::microseconds atMost,
                              std::uint32_t (*nowUs)() = nullptr) {
+    Detail::CounterUs const bound = Detail::counterUs(atMost);
     for(Detail::Deadline d{nowUs,
-                           microseconds,
-                           Detail::pollsFor<Dep...>(microseconds),
-                           Detail::pollsFor<Dep...>(Detail::stillUs)};
+                           bound,
+                           Detail::pollsFor<Dep...>(bound, Pause::cycles),
+                           Detail::pollsFor<Dep...>(Detail::stillFor, Pause::cycles)};
         !d.expired();)
     {
+        Detail::FeedOf<Dep...>::feed();
         if(printerListeningOn(block)) { return true; }
+        Pause::spin();
     }
     return printerListeningOn(block);
 }
@@ -401,13 +461,13 @@ namespace Kvasir::AnnouncedReset {
 /// for the boot after it. (A template only so that the chip's CpuHzCeiling is looked up late.)
 template<typename... Dummy>
     requires(sizeof...(Dummy) == 0)
-inline Outcome announce([[maybe_unused]] std::uint32_t stayAwayMs = 0) {
+inline Outcome announce([[maybe_unused]] std::chrono::milliseconds stayAway = {}) {
 #ifdef USE_UC_LOG
     return announceVia<VolatileAccess, Detail::FeedOf<Dummy...>>(
       VolatileAccess{kvasir_announced_reset},
       Detail::haltingDebugMayBeEnabled(),
       defaultPolls<Dummy...>(),
-      stayAwayMs,
+      stayAway,
       &kvasir_announced_reset_time_us);
 #else
     return Outcome::notArmed;
@@ -423,19 +483,20 @@ inline bool printerListening() {
 #endif
 }
 
-/// Waits until a printer arms the block, at most ~`microseconds` (by the chip's microsecond counter where it has
-/// one; else counted polls, longer at lower clocks); true if one did. For a firmware
+/// Waits until a printer arms the block, `atMost` (by the chip's microsecond counter where it has one, cut to half its
+/// range, 35.8 min; else counted, 1.5 to 2.5 times as long at the chip's fastest clock and longer below it:
+/// Detail::PollPause), the bound watchdog (WatchdogFor) fed meanwhile; true if one did. For a firmware
 /// that resets itself again soon after a reset it announced: the printer is away for its pause
 /// and then reconnects, and a reset that falls into that reconnect is not announced - on the
 /// RP2040 that is the Rescue DP case. Call it at the start of such a boot when the boot before
 /// had a printer listening (keep that in .noInit), and only then set off the next reset.
 template<typename... Dummy>
     requires(sizeof...(Dummy) == 0)
-inline bool waitForPrinter([[maybe_unused]] std::uint32_t microseconds) {
+inline bool waitForPrinter([[maybe_unused]] std::chrono::microseconds atMost) {
 #ifdef USE_UC_LOG
-    return waitForPrinterOn<Dummy...>(kvasir_announced_reset,
-                                      microseconds,
-                                      &kvasir_announced_reset_time_us);
+    return waitForPrinterOn<Detail::PollPause, Dummy...>(kvasir_announced_reset,
+                                                         atMost,
+                                                         &kvasir_announced_reset_time_us);
 #else
     return false;
 #endif

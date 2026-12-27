@@ -5,6 +5,7 @@
 #include "kvasir/StartUp/ListRules.hpp"
 #include "test_harness.hpp"
 
+#include <chrono>
 #include <vector>
 
 namespace {
@@ -150,6 +151,71 @@ void drivenByHandListed() {
     CHECK(t.isBusy());   // void functions: busy
 }
 
+// Turned<object>: an object's turn() as an entry
+struct Part {   // a driver that is an object
+
+    int id;
+
+    void turn() { calls.push_back(id); }
+};
+
+struct Working {   // one that says whether it did work
+
+    bool work{};
+
+    bool turn() {
+        calls.push_back(9);
+        return work;
+    }
+};
+
+struct Sleeper {
+    static Kvasir::Turn turn() { return Kvasir::Turn::within(std::chrono::microseconds{250}); }
+};
+
+constinit Part    left{.id = 7};
+constinit Part    right{.id = 8};
+constinit Working worker{};
+constinit Sleeper sleeper{};
+
+using Kvasir::Startup::Turned;
+static_assert(Kvasir::Startup::ListRules::isPeripheral<Turned<left>>);
+// two objects of one type are two entries, one object twice is one too many
+static_assert(Kvasir::Startup::ListRules::NoDuplicateEntry<list<Turned<left>,
+                                                                Turned<right>>>::value);
+static_assert(!Kvasir::Startup::ListRules::NoDuplicateEntry<list<Turned<left>,
+                                                                 Turned<left>>>::value);
+// also turned by hand, and declared so: refused
+static_assert(!NotDrivenTwice<Kvasir::Hook::MainLoop,
+                              list<Turned<left>,
+                                   DrivenByHand<Turned<left>>>>::value);
+
+void turnedObjects() {
+    using Kvasir::Hook::MainLoop;
+    using Kvasir::Startup::Detail::dispatch;
+    Kvasir::Test::test("Turned: an object's turn(), in list order, on the main loop's hook only");
+    using WithObjects = list<Turned<right>, First, Turned<left>>;
+    calls.clear();
+    dispatch<MainLoop, void>(static_cast<WithObjects*>(nullptr));
+    CHECK((calls == std::vector<int>{8, 7}));
+    calls.clear();
+    dispatch<Tick, void>(static_cast<WithObjects*>(nullptr));
+    CHECK((calls == std::vector<int>{1}));
+
+    Kvasir::Test::test("Turned: runTurn gets what the object's turn() returns");
+    auto const turnOf = []<typename... Ts>(list<Ts...>* l) {
+        calls.clear();
+        return dispatch<MainLoop, Kvasir::Turn>(l);
+    };
+    CHECK(turnOf(static_cast<list<Turned<left>>*>(nullptr)).isBusy());   // void: unknown
+    CHECK(turnOf(static_cast<list<Turned<worker>>*>(nullptr)).isIdle());
+    worker.work = true;
+    CHECK(turnOf(static_cast<list<Turned<worker>>*>(nullptr)).isBusy());
+    CHECK((calls == std::vector<int>{9}));
+    CHECK(turnOf(static_cast<list<Turned<sleeper>>*>(nullptr)).in()
+          == std::chrono::microseconds{250});
+}
+
 void nobodyExtends() {
     Kvasir::Test::test("a hook nobody extends");
     calls.clear();
@@ -163,5 +229,6 @@ int main() {
     withArgument();
     nobodyExtends();
     drivenByHandListed();
+    turnedObjects();
     return Kvasir::Test::report();
 }

@@ -67,7 +67,17 @@ set(JLINK_PROBE
     ""
     CACHE
         STRING
-        "Which J-Link on USB: serial number or nickname (the USB line of the JLinkExe command files, uc_log_printer --probe). Empty takes the only one connected; with two connected the printer refuses to start and JLinkExe cannot connect"
+        "Which J-Link on USB: serial number or nickname (the USB line of the JLinkExe command files, uc_log_printer --probe). Empty takes the only one connected; with two connected the printer refuses to start and JLinkExe cannot connect. Not read when the board is on a Kvasir debug probe (KVASIR_DEBUG_PROBE)"
+)
+
+# The board is on a Kvasir debug probe, not on a J-Link: log_<target>, flash_<target>, reset and connect go through it
+# (cmake/probe.cmake) and JLINK_IP / JLINK_PROBE are not read. One image on another probe than the tree's:
+# target_configure_kvasir(... KVASIR_DEBUG_PROBE <value>).
+set(KVASIR_DEBUG_PROBE
+    ""
+    CACHE
+        STRING
+        "The board is on a Kvasir debug probe: usb (the one on USB), usb:<serial> (on USB, its serial number: 8 hexadecimal digits), net (the only one a search on the network finds), net:<name or serial> (the one a search finds by that), host:<address>[:<port>] (at that address). Empty: on a J-Link (JLINK_IP / JLINK_PROBE)"
 )
 
 set(JLINK_SCRIPT_FILE
@@ -85,11 +95,32 @@ set(UC_LOG_TRANSPORT
     ""
     CACHE STRING "uc_log_printer control and duplex transport: unix (default) or tcp")
 
+set(UC_LOG_DEBUG_KEY_FILE
+    ""
+    CACHE
+        STRING
+        "A file with the debug key of an RP2350 locked by one, 32 hexadecimal digits, which a Kvasir debug probe enters at every attach (--debug_key_file of uc_log_printer and uc_log_probe_tool; KVASIR_DEBUG_PROBE). Empty: none"
+)
+
 set(UC_LOG_RTT_VIA_DLL
     OFF
     CACHE
         BOOL
         "uc_log_printer reads RTT through the J-Link DLL's own RTT (--rtt_via_dll): max throughput, but a stop, reset or flash can drop or repeat lines without a message. For rate measurements only"
+)
+
+set(UC_LOG_RTT_VIA_PRINTER
+    OFF
+    CACHE
+        BOOL
+        "uc_log_printer on a Kvasir debug probe (KVASIR_DEBUG_PROBE) reads the RTT rings itself through the probe (--rtt_via_printer) instead of taking what the probe's own reader tells: the slower way, for comparing the two"
+)
+
+set(UC_LOG_LEAVE_STUCK
+    OFF
+    CACHE
+        BOOL
+        "uc_log_printer resets no target by itself that is stuck, silent or locked up, and tells a Kvasir debug probe (KVASIR_DEBUG_PROBE) to leave a stuck one too (--leave_stuck): for a firmware whose clocks stop on purpose, or a stuck state to be looked at"
 )
 
 set(UC_LOG_STALL_FIRST_STEP

@@ -21,10 +21,13 @@
       "required": true,
       "subcommands": [
         "chip",
+        "claim",
         "coverage",
         "crash",
+        "cycle",
         "flash",
         "log",
+        "mark",
         "messages",
         "metrics",
         "panic",
@@ -32,6 +35,7 @@
         "poke",
         "printer",
         "profile",
+        "release",
         "reset",
         "snapshot",
         "stack",
@@ -89,12 +93,191 @@
       "choices": null,
       "const": null,
       "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
       "dest": "rest",
       "help": null,
       "kind": "_StoreAction",
       "metavar": null,
       "nargs": "...",
       "option_strings": [],
+      "required": false,
+      "type": null
+    }
+  ],
+  "claim": [
+    {
+      "choices": null,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "dest": "help",
+      "help": "show this help message and exit",
+      "kind": "_HelpAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "-h",
+        "--help"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "build",
+      "help": null,
+      "kind": "_StoreAction",
+      "metavar": null,
+      "nargs": null,
+      "option_strings": [],
+      "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "target",
+      "help": null,
+      "kind": "_StoreAction",
+      "metavar": null,
+      "nargs": null,
+      "option_strings": [],
+      "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "duration",
+      "help": "30s, 45m or 2h, at most 24h",
+      "kind": "_StoreAction",
+      "metavar": "TIME",
+      "nargs": null,
+      "option_strings": [
+        "--for"
+      ],
+      "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": "",
+      "dest": "note",
+      "help": "what for: a refused session reads it",
+      "kind": "_StoreAction",
+      "metavar": null,
+      "nargs": null,
+      "option_strings": [
+        "--note"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "take_over",
+      "help": "another session's printer, or its claim on the probe, is this session's from now on",
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--take-over"
+      ],
       "required": false,
       "type": null
     }
@@ -140,6 +323,51 @@
       "nargs": null,
       "option_strings": [],
       "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
       "type": null
     },
     {
@@ -231,6 +459,51 @@
     },
     {
       "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
       "const": true,
       "default": false,
       "dest": "stale_ok",
@@ -240,6 +513,140 @@
       "nargs": 0,
       "option_strings": [
         "--stale-ok"
+      ],
+      "required": false,
+      "type": null
+    }
+  ],
+  "cycle": [
+    {
+      "choices": null,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "dest": "help",
+      "help": "show this help message and exit",
+      "kind": "_HelpAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "-h",
+        "--help"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "build",
+      "help": null,
+      "kind": "_StoreAction",
+      "metavar": null,
+      "nargs": null,
+      "option_strings": [],
+      "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "target",
+      "help": null,
+      "kind": "_StoreAction",
+      "metavar": null,
+      "nargs": null,
+      "option_strings": [],
+      "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "no_build",
+      "help": null,
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--no-build"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "confirm",
+      "help": "the repo's .kvasir_bench.json says this does something physical",
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--confirm"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "take_over",
+      "help": "another session's printer, or its claim on the probe, is this session's from now on",
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--take-over"
       ],
       "required": false,
       "type": null
@@ -290,6 +697,51 @@
     },
     {
       "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
       "const": true,
       "default": false,
       "dest": "no_build",
@@ -314,6 +766,21 @@
       "nargs": 0,
       "option_strings": [
         "--confirm"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "take_over",
+      "help": "another session's printer, or its claim on the probe, is this session's from now on",
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--take-over"
       ],
       "required": false,
       "type": null
@@ -360,6 +827,51 @@
       "nargs": null,
       "option_strings": [],
       "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
       "type": null
     },
     {
@@ -490,6 +1002,110 @@
       "type": null
     }
   ],
+  "mark": [
+    {
+      "choices": null,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "dest": "help",
+      "help": "show this help message and exit",
+      "kind": "_HelpAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "-h",
+        "--help"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "build",
+      "help": null,
+      "kind": "_StoreAction",
+      "metavar": null,
+      "nargs": null,
+      "option_strings": [],
+      "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "target",
+      "help": null,
+      "kind": "_StoreAction",
+      "metavar": null,
+      "nargs": null,
+      "option_strings": [],
+      "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "take_over",
+      "help": "another session's printer, or its claim on the probe, is this session's from now on",
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--take-over"
+      ],
+      "required": false,
+      "type": null
+    }
+  ],
   "messages": [
     {
       "choices": null,
@@ -531,6 +1147,51 @@
       "nargs": null,
       "option_strings": [],
       "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
       "type": null
     },
     {
@@ -620,6 +1281,51 @@
       "nargs": null,
       "option_strings": [],
       "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
       "type": null
     },
     {
@@ -729,6 +1435,51 @@
     {
       "choices": null,
       "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
       "default": "user",
       "dest": "cause",
       "help": "the Kvasir::Panic::Cause raise() is called with: a cause name with dashes for spaces (check-failed; KVASIR_PANIC is user) - the printer's error lists them",
@@ -767,6 +1518,21 @@
       "nargs": 0,
       "option_strings": [
         "--stale-ok"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "take_over",
+      "help": "another session's printer, or its claim on the probe, is this session's from now on",
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--take-over"
       ],
       "required": false,
       "type": null
@@ -819,10 +1585,55 @@
       "choices": null,
       "const": null,
       "default": null,
-      "dest": "symbol",
-      "help": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
       "kind": "_StoreAction",
-      "metavar": null,
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "symbol",
+      "help": "a symbol's regex, or an address with a length in bytes (_ allowed in the address): a register's read can have an effect, a FIFO loses an entry, a clear-on-read flag is gone",
+      "kind": "_StoreAction",
+      "metavar": "SYMBOL|0xADDR:LEN",
       "nargs": "+",
       "option_strings": [],
       "required": true,
@@ -966,6 +1777,51 @@
       "choices": null,
       "const": null,
       "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
       "dest": "where",
       "help": "an address (0x..., _ allowed) or a SYMBOL regex",
       "kind": "_StoreAction",
@@ -1014,6 +1870,21 @@
       "nargs": 0,
       "option_strings": [
         "--stale-ok"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "take_over",
+      "help": "another session's printer, or its claim on the probe, is this session's from now on",
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--take-over"
       ],
       "required": false,
       "type": null
@@ -1087,6 +1958,66 @@
       "nargs": null,
       "option_strings": [],
       "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "take_over",
+      "help": "another session's printer, or its claim on the probe, is this session's from now on",
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--take-over"
+      ],
+      "required": false,
       "type": null
     }
   ],
@@ -1179,6 +2110,51 @@
     },
     {
       "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
       "const": true,
       "default": false,
       "dest": "confirm",
@@ -1188,6 +2164,21 @@
       "nargs": 0,
       "option_strings": [
         "--confirm"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "take_over",
+      "help": "another session's printer, or its claim on the probe, is this session's from now on",
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--take-over"
       ],
       "required": false,
       "type": null
@@ -1239,6 +2230,51 @@
     {
       "choices": null,
       "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
       "default": 10,
       "dest": "seconds",
       "help": null,
@@ -1262,6 +2298,21 @@
       "nargs": null,
       "option_strings": [
         "--top"
+      ],
+      "required": false,
+      "type": "int"
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "core",
+      "help": "the chip's core to sample - only through a probe that samples by itself (default: the core the printer is attached to)",
+      "kind": "_StoreAction",
+      "metavar": "N",
+      "nargs": null,
+      "option_strings": [
+        "--core"
       ],
       "required": false,
       "type": "int"
@@ -1312,6 +2363,110 @@
       "type": null
     }
   ],
+  "release": [
+    {
+      "choices": null,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "dest": "help",
+      "help": "show this help message and exit",
+      "kind": "_HelpAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "-h",
+        "--help"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "build",
+      "help": null,
+      "kind": "_StoreAction",
+      "metavar": null,
+      "nargs": null,
+      "option_strings": [],
+      "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "target",
+      "help": null,
+      "kind": "_StoreAction",
+      "metavar": null,
+      "nargs": null,
+      "option_strings": [],
+      "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "take_over",
+      "help": "another session's printer, or its claim on the probe, is this session's from now on",
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--take-over"
+      ],
+      "required": false,
+      "type": null
+    }
+  ],
   "reset": [
     {
       "choices": null,
@@ -1357,6 +2512,51 @@
     },
     {
       "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
       "const": true,
       "default": false,
       "dest": "line",
@@ -1381,6 +2581,21 @@
       "nargs": 0,
       "option_strings": [
         "--confirm"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": true,
+      "default": false,
+      "dest": "take_over",
+      "help": "another session's printer, or its claim on the probe, is this session's from now on",
+      "kind": "_StoreTrueAction",
+      "metavar": null,
+      "nargs": 0,
+      "option_strings": [
+        "--take-over"
       ],
       "required": false,
       "type": null
@@ -1427,6 +2642,51 @@
       "nargs": null,
       "option_strings": [],
       "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
       "type": null
     },
     {
@@ -1520,6 +2780,51 @@
     },
     {
       "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
       "const": true,
       "default": false,
       "dest": "stale_ok",
@@ -1576,6 +2881,51 @@
       "option_strings": [],
       "required": false,
       "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
     }
   ],
   "trace": [
@@ -1619,6 +2969,51 @@
       "nargs": null,
       "option_strings": [],
       "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
       "type": null
     },
     {
@@ -1740,6 +3135,51 @@
     },
     {
       "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
       "const": true,
       "default": false,
       "dest": "stale_ok",
@@ -1795,6 +3235,51 @@
       "nargs": null,
       "option_strings": [],
       "required": true,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "debug_probe",
+      "help": "this call's printer goes through that Kvasir debug probe whatever the tree was configured with (its KVASIR_DEBUG_PROBE): usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink (the tree's J-Link)",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--debug-probe"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "jlink",
+      "help": "this call's printer goes through that J-Link whatever the tree was configured with: a nickname, a serial number or ip:<address>",
+      "kind": "_StoreAction",
+      "metavar": "WHERE",
+      "nargs": null,
+      "option_strings": [
+        "--jlink"
+      ],
+      "required": false,
+      "type": null
+    },
+    {
+      "choices": null,
+      "const": null,
+      "default": null,
+      "dest": "printer_bin",
+      "help": "a printer started for this call is that program, as it is (an A/B, a frozen one for a long run); without it the tree's, built first",
+      "kind": "_StoreAction",
+      "metavar": "FILE",
+      "nargs": null,
+      "option_strings": [
+        "--printer-bin"
+      ],
+      "required": false,
       "type": null
     },
     {

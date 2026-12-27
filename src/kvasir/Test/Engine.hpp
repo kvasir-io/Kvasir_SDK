@@ -40,8 +40,8 @@
 namespace Kvasir::Test {
 /// No watchdog: an Outcome::watchdog test does not compile.
 struct NoWatchdog {
-    static constexpr bool          present   = false;
-    static constexpr std::uint32_t timeoutMs = 0;
+    static constexpr bool                      present = false;
+    static constexpr std::chrono::milliseconds timeout{};
 
     static void arm() {}
 
@@ -53,9 +53,9 @@ struct NoWatchdog {
 /// while the debugger accesses the bus.
 template<typename W>
 struct ChipWatchdog {
-    static constexpr bool          present   = true;
-    static constexpr std::uint32_t timeoutMs = static_cast<std::uint32_t>(
-      std::chrono::ceil<std::chrono::milliseconds>(W::timeout).count());
+    static constexpr bool                      present = true;
+    static constexpr std::chrono::milliseconds timeout
+      = std::chrono::ceil<std::chrono::milliseconds>(W::timeout);
 
     static void arm() { W::arm(); }
 
@@ -194,7 +194,8 @@ namespace Detail {
                              o.outcome);
                     if constexpr(o.outcome == Outcome::watchdog) {
                         // the printer stays away until the watchdog has bitten and the chip is up again
-                        (void)AnnouncedReset::announce(Watchdog::timeoutMs + 1500U);
+                        (void)AnnouncedReset::announce(Watchdog::timeout
+                                                       + std::chrono::milliseconds{1500});
                         Watchdog::arm();
                     }
                 }

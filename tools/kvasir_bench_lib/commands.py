@@ -1,7 +1,6 @@
 """Every command: `fn(s: Session, args)`, registered with its arguments and guards (session.command). The order
 here is the order of the subcommands in the help."""
 import argparse
-import collections
 import importlib.util
 import json
 import os
@@ -14,32 +13,35 @@ import typing
 from pathlib import Path
 
 from cxx_names import display_name  # noqa: E402
-from uc_log_client import (LEVELS, READ_PIECES, Connection, ControlError, history, log_line_text, message_kind,  # noqa: E402
-                           metric_key, metric_sample_text, metric_text, read_bytes, req_flash, req_go, req_halt,
-                           req_messages, req_raise_panic, req_read, req_read_words, req_registers, req_reset,
-                           req_subscribe, req_unit, req_wait, req_write, request, words)
+from uc_log_client import (LEVELS, READ_BYTES, SAMPLE_MAX_MS, Connection, ControlError, history,  # noqa: E402
+                           log_line_text, message_kind, metric_key, metric_sample_text, metric_text, read_bytes,
+                           req_flash, req_go, req_halt, req_messages, req_raise_panic, req_read, req_read_words,
+                           req_registers, req_reset, req_sample, req_subscribe, req_unit, req_wait, req_write, request, words)
 
-from . import die, gdb_stub, note, printer, profiling, records, refuse, trees
+from . import die, gdb_stub, note, owners, printer, profiling, records, refuse, trees
 from .coverage_data import assemble_profraw, image_reader
-from .image import addr2line
+from .image import Symbol, addr2line
 from .session import Session, arg, command
 
 
 # ---- printer ---------------------------------------------------------------------------------
 
 
-@command("printer", "start")
-def printer_start(s: Session, _args) -> None:
+@command("printer", "start", args=["take_over"])
+def printer_start(s: Session, args) -> None:
     tree = s.tree
+    printer.check_claim(tree, args.take_over)
     pid = printer.start_printer(tree)
     control = printer.control_socket(tree)
-    print(f"printer {pid} on {'J-Link ' + tree.host if tree.host else 'probe ' + repr(tree.probe or 'any')}, device {tree.device}, "
+    print(f"printer {pid} on {tree.probe_text}, device {tree.device}, "
           f"log {tree.log_dir}" + (f", control socket {control}" if control else " (no control socket)"))
 
 
 @command("printer", "stop",
-         args=[arg("--confirm", action="store_true", help="stop a printer that has a window (somebody's `just log`) too")])
+         args=[arg("--confirm", action="store_true", help="stop a printer that has a window (somebody's `just log`) too"),
+               "take_over"])
 def printer_stop(s: Session, args) -> None:
+    printer.check_owner(s.tree, args.take_over, serving_only=True)
     hit = printer.printers_of(s.tree)
     if not hit:
         print("no printer of this target is running")
@@ -80,43 +82,177 @@ def printer_status(_s, _args) -> None:
 # ---- flash, reset ----------------------------------------------------------------------------
 
 
-@command("flash", what="the flash", confirm="flash", args=[arg("--no-build", action="store_true"), "confirm"])
+def build_target(tree: trees.Tree) -> None:
+    built = subprocess.run(["cmake", "--build", str(tree.build), "--target", tree.target],
+                           capture_output=True, text=True)
+    if built.returncode != 0:
+        bad = [l for l in (built.stdout + built.stderr).splitlines()
+               if re.search(r"error|FAILED|warning", l)]
+        die("the build failed:\n" +
+            "\n".join((bad or built.stdout.splitlines())[-15:]))
+    if not tree.elf.is_file():
+        # a target that was never built gets as far as here (session.run: `builds`); one that makes no image stops
+        die(f"cmake --build {tree.build} --target {tree.target} left no {tree.elf.name}: {tree.target} is no image")
+
+
+@command("flash", what="the flash", confirm="flash", builds=True, marks=True,
+         args=[arg("--no-build", action="store_true"), "confirm", "take_over"])
 def flash(s: Session, args) -> None:
     tree = s.tree
     if not args.no_build:
-        built = subprocess.run(["cmake", "--build", str(tree.build), "--target", tree.target],
-                               capture_output=True, text=True)
-        if built.returncode != 0:
-            bad = [l for l in (built.stdout + built.stderr).splitlines()
-                   if re.search(r"error|FAILED|warning", l)]
-            die("the build failed:\n" +
-                "\n".join((bad or built.stdout.splitlines())[-15:]))
+        build_target(tree)
     control = s.control
     printer.need_ram_image_printer(tree, control, "flash")
-    printer.set_mark(tree, control)
+    s.mark()
     t0 = time.time()
     try:
         request(control, req_flash(), timeout=150)
     except ControlError as e:
         die(f"flash through the printer: {e}")
     print(
-        f"flashed {tree.target} through the printer in {time.time() - t0:.1f} s; the log goes on")
+        f"flashed {tree.target} through the printer in {time.time() - t0:.1f} s; the log goes on ({tree.probe_text})")
     print(printer.firmware_line(tree, control))
 
 
-@command("reset", what="the reset", confirm="reset",
+def printers_in_the_way(tree: trees.Tree) -> list[printer.Printer]:
+    """What `cycle` does about the printers of OTHER targets before it starts one for `tree`: the headless ones to
+    end - only those that sit on the tree's probe FOR SURE (printer.same_probe: the same named J-Link, the same
+    Kvasir probe, or the one probe of its kind on USB): the image they decode is about to be replaced. Decided for
+    every printer before one is touched; a refusal ends nothing.
+
+    Refused: a printer with a window that has that probe to itself (somebody's `just log`), and a printer that may
+    or may not be on this board's probe where one program has a probe to itself - a tree that names no J-Link beside
+    printers on two, a printer started without a probe's name. That is another board's log as likely as not, and
+    ending it is not this command's to decide (`printer start`'s check, on_probe_of, is wide on purpose: it refuses
+    a start; here the same answer would end a soak on another board)."""
+    to_stop, said = [], []
+    for p in printer.printers():
+        same = printer.same_probe(tree, p)
+        if same == printer.OTHER:
+            continue
+        exclusive = tree.where.exclusive and p.where.exclusive
+        if same == printer.UNKNOWN:
+            if exclusive:
+                refuse(f"printer {p.pid} sits on {p.where.text} and {tree.target} is on {tree.probe_text}: one "
+                       f"probe or two, their names do not tell ({p.command_line[:120]})\n"
+                       "  nothing was stopped. Name the probe (the tree's JLINK_PROBE, a printer's --probe), or "
+                       "stop that printer yourself if it is this board's")
+            continue    # on the network a probe takes several clients: whoever it belongs to, it is not in the way
+        if p.has_window:
+            if exclusive:
+                refuse(f"{tree.probe_text} is held by printer {p.pid}: {p.command_line[:120]}\n"
+                       "  it has a window - a `just log`, most likely: close it, or flash from it\n"
+                       "  nothing was stopped")
+            said.append(f"printer {p.pid} is another client of {tree.probe_text} and has a window: left running "
+                        "(it decodes the image this flash replaces)")
+            continue
+        to_stop.append(p)
+    for text in said:
+        note(text)
+    return to_stop
+
+
+@command("cycle", what="the cycle", confirm="flash", builds=True, marks=True,
+         args=[arg("--no-build", action="store_true"), "confirm", "take_over"])
+def cycle(s: Session, args) -> None:
+    """The inner loop of a day at one board: the image built, flashed through the target's printer and its log going
+    on - with a printer that stays. One that serves the target is used (on the tree's probe: printer.check_serving).
+    Else one is started, after the headless printers of other targets on the same probe are ended: the image they
+    decode is gone with this flash, and a probe has room for few clients (a J-Link, a Kvasir probe on USB: for one).
+    A printer with a window is somebody's, and so is one whose probe the names do not tell (printers_in_the_way)."""
+    tree = s.tree
+    if printer.control_socket(tree) is None and not printer.printers_of(tree):
+        if not args.no_build:
+            build_target(tree)
+        # every refusal before the first stop - and once more whose board it is: the build took its time
+        s.check_owner()
+        for p in printers_in_the_way(tree):
+            if not printer.stop_pid(p.pid):
+                die(f"printer {p.pid} does not end (it has {tree.probe_text}): see `kvasir_bench.py printer status`")
+            note(f"stopped printer {p.pid} ({p.log_dir.name if p.log_dir else 'no log directory'}): "
+                 f"{tree.target} replaces the image it decodes")
+        pid = printer.start_printer(tree)
+        note(f"started printer {pid} on {tree.probe_text} for {tree.target}; it stays "
+             "(kvasir_bench.py printer stop ends it)")
+    else:
+        printer.check_serving(tree, acts=True)
+        if not args.no_build:
+            build_target(tree)
+    args.no_build = True
+    flash(s, args)
+
+
+@command("reset", what="the reset", confirm="reset", marks=True,
          args=[arg("--line", action="store_true", help="through the probe's reset pin (nRESET on RUN): a chip-level reset"),
-               "confirm"])
+               "confirm", "take_over"])
 def reset(s: Session, args) -> None:
     tree, control = s.tree, s.control
     printer.need_ram_image_printer(tree, control, "reset")
-    printer.set_mark(tree, control)
+    s.mark()
     try:
         request(control, req_reset(line=args.line), timeout=40)
     except ControlError as e:
         die(f"reset through the printer: {e}")
-    print("reset through the reset line; the log goes on" if args.line else "reset; the log goes on")
+    print(
+        f"reset{' through the reset line' if args.line else ''}; the log goes on ({s.tree.probe_text})")
     print(printer.firmware_line(tree, control))
+
+
+@command("mark", what="the mark", args=["take_over"])
+def mark(s: Session, args) -> None:
+    """The place wait-for and `log --since-mark` start at, set now: for a reset made by another tool or by hand."""
+    control = s.existing_control()
+    if control is None:
+        die(f"no printer runs for {s.tree.target}: there is no log to mark, and a printer started later holds only "
+            "what comes after its start")
+    # it is the owner's start point too
+    printer.check_owner(s.tree, args.take_over, serving_only=True)
+    printer.set_mark(s.tree, control)
+    print(
+        f"mark set at line {printer.mark_seq(s.tree, control)}: wait-for and log --since-mark start there")
+
+
+# ---- claim, release --------------------------------------------------------------------------
+
+
+CLAIM_UNITS = {"s": 1, "m": 60, "h": 3600}
+CLAIM_MOST = 24 * 3600
+
+
+@command("claim", args=[arg("--for", dest="duration", required=True, metavar="TIME", help="30s, 45m or 2h, at most 24h"),
+                        arg("--note", default="", help="what for: a refused session reads it"), "take_over"])
+def claim(s: Session, args) -> None:
+    """The target's probe is this session's for a time, also with no printer on it (between the runs of a series):
+    another session's flash, reset, printer start ... are refused. It ends at its time, with `release`, or with this
+    session, whichever is first."""
+    m = re.fullmatch(r"([1-9][0-9]{0,5})([smh])", args.duration)
+    seconds = int(m.group(1)) * CLAIM_UNITS[m.group(2)] if m else 0
+    if not 0 < seconds <= CLAIM_MOST:
+        die(f"--for takes 30s, 45m or 2h, at most 24h: {args.duration!r}")
+    where = printer.definite(s.tree.where)
+    if where is None:
+        die(f"{s.tree.probe_text} does not say which probe to claim, and a claim holds for one: name it with "
+            f"--debug-probe ({trees.DEBUG_PROBE_FORMS}) or --jlink ({trees.JLINK_FORMS}); `status` lists them")
+    printer.check_owner(s.tree, args.take_over)
+    made = owners.write_claim(where, seconds, args.note)
+    print(f"{where.text} claimed by {made.text}")
+    if where.backend == "probe":
+        note("a Kvasir probe has a name on USB and others on the network: a session that names it another way is refused "
+             "where its serial number is known - from the name, or from a printer without a window that sits on the "
+             "probe - and else only told of this claim")
+
+
+@command("release", args=["take_over"])
+def release(s: Session, args) -> None:
+    """Ends this session's claim on the target's probe."""
+    printer.check_claim(s.tree, args.take_over)
+    mine = [c for c in owners.claims() if printer.same_board(
+        s.tree, printer.Where(*c.where)) == printer.SAME]
+    for c in mine:
+        c.end()
+        print(f"released {s.tree.probe_text}: the claim of {c.text}")
+    if not mine:
+        print(f"{s.tree.probe_text} is not claimed")
 
 
 # ---- crash, stack, ub, coverage --------------------------------------------------------------
@@ -180,7 +316,7 @@ def crash(s: Session, _args) -> None:
     # printer's history is not this halt's; a fault with an unreadable frame logs no line (the record has it)
     try:
         fault_lines, _ = log_rows(
-            tree, control, grep="COREFAULT", since_mark=True)
+            tree, control, grep="COREFAULT", since_done=True)
     except (ControlError, OSError):
         # a lost socket or a refused request: the halt above is the answer, the line is extra
         fault_lines = []
@@ -309,19 +445,19 @@ def coverage(s: Session, args) -> None:
 
 
 # a panic handler resets as a reset does
-@command("panic", what="the panic", confirm="reset", checks_build=True,
+@command("panic", what="the panic", confirm="reset", checks_build=True, marks=True,
          args=[arg("--cause", default="user",
                    help="the Kvasir::Panic::Cause raise() is called with: a cause name with dashes for spaces "
                         "(check-failed; KVASIR_PANIC is user) - the printer's error lists them"),
                arg("--confirm", action="store_true",
                    help="the repo's .kvasir_bench.json says a reset does something physical"),
                arg("--stale-ok", action="store_true",
-                   help="raise even if the board runs another build than the tree's")])
+                   help="raise even if the board runs another build than the tree's"),
+               "take_over"])
 def panic(s: Session, args) -> None:
     """The printer halts the core and makes it call Kvasir::Panic::raise(cause) (its raise_panic request: the TUI's
     "Raise panic"), raise() found in its map."""
-    control = s.control
-    printer.set_mark(s.tree, control)
+    s.mark()
     s.ask(req_raise_panic(args.cause), timeout=10)
     print(f"raise({args.cause}) called through the printer; the log goes on "
           "(wait-for 'ended in a panic' to see the next boot name it)")
@@ -333,12 +469,16 @@ def panic(s: Session, args) -> None:
 @command("messages", args=[arg("--last", type=int, default=50), arg("--errors", action="store_true", help="errors only"),
                            arg("--grep", help="lines matching this regex")])
 def messages(s: Session, args) -> None:
-    lines = printer.status_messages(s.tree, args.last)
+    filtered = args.errors or args.grep
+    # filtered: the newest --last of those that match, out of every message the printer keeps
+    lines = printer.status_messages(
+        s.tree, printer.MESSAGES_KEPT if filtered else args.last)
     if args.errors:
         lines = [l for l in lines if not re.search(
             r"^\S+ \[(status|tool)\] ", l)]
     if args.grep:
         lines = [l for l in lines if re.search(args.grep, l)]
+    lines = lines[-args.last:] if args.last > 0 else lines
     print("\n".join(lines) if lines else "no status messages")
 
 
@@ -477,7 +617,8 @@ def status(_s, args) -> None:
     print(f"{len(found)} J-Link probe(s) on USB, {len(running)} printer(s) running")
     held: dict[str, list[printer.Printer]] = {}
     for p in running:
-        held.setdefault(p.probe, []).append(p)
+        if p.backend != "probe":
+            held.setdefault(p.probe, []).append(p)
     for serial, product, nick in found:
         mine = held.pop(nick, []) + held.pop(serial, [])
         print(f"probe '{nick or serial}' ({product}, {serial}): " +
@@ -488,11 +629,63 @@ def status(_s, args) -> None:
         print(f"probe {where}:")
         for p in rows:
             printer.print_printer(p)
-    if args.build and args.target:
-        tree = trees.Tree(args.build, args.target)
+    for claimed in owners.claims():
+        print(
+            f"claimed: {printer.Where(*claimed.where).text} by {claimed.text}")
+    tree = trees.from_options(args) if args.build and args.target else None
+    kvasir_status(running, tree.build / printer.PROBE_TOOL if tree else None)
+    if tree:
         control = printer.control_socket(tree)
         print(f"{tree.target} in {tree.build.name}: hex build {trees.hex_build_id(tree)}, "
               + (printer.firmware_line(tree, control) if control else "no printer with a control socket"))
+        for text in printer.serving_elsewhere(tree):
+            print(
+                f"  ANOTHER PROBE: {text} - flash, reset and poke are refused through it")
+
+
+def kvasir_status(running: list[printer.Printer], tool: Path | None,
+                  on_usb: typing.Callable[[], list] | None = None) -> None:
+    """The Kvasir debug probes: the ones on USB (sysfs), the ones a search finds (the named tree's uc_log_probe_tool,
+    when it is built), and under each the printers whose argv says they sit on it, one its probe refuses for its
+    protocol with what to do. Nothing when there is none and no printer on one."""
+    def printed(p: printer.Printer, same_protocol: bool | None) -> None:
+        printer.print_printer(p)
+        hint = printer.protocol_hint(p, same_protocol)
+        if hint:
+            print(f"        {hint}")
+
+    on = [p for p in running if p.backend == "probe"]
+    usb = (on_usb or printer.debug_probes_on_usb)()
+    net = printer.debug_probes_on_net(tool) if tool is not None else None
+    probes = printer.debug_probes(usb, net)
+    if not probes and not on:
+        return
+    searched = (f"{len(net)} answering a search" if net is not None else
+                "the network not searched (name a tree with uc_log_probe_tool built: cmake --build BUILD --target "
+                "uc_log_probe_tool)")
+    print(f"{len(usb)} Kvasir probe(s) on USB, {searched}")
+    alone_on_usb, alone_on_net = len(
+        usb) == 1, net is not None and len(net) == 1
+    for probe in probes:
+        places = ([f"on USB ({probe.usb})"] if probe.usb else []) + (
+            [f"at {probe.address} as {probe.name}, {probe.sessions} session(s) open, firmware {probe.build}"
+             + ("" if probe.same_protocol else
+                " - ANOTHER PROTOCOL than this tree's uc_log_probe_tool: build the tree if the probe was updated "
+                "since, else update the probe's firmware")]
+            if probe.address else [])
+        mine = [p for p in on if probe.held_by(p, alone_on_usb, alone_on_net)]
+        on = [p for p in on if p not in mine]
+        print(f"Kvasir probe {probe.serial}: " +
+              "; ".join(places) + ("" if mine else ": no printer on it"))
+        for p in mine:
+            printed(p, probe.same_protocol if probe.address else None)
+    for p in on:
+        where = p.probe.removeprefix('kvasir ')
+        # USB is always looked at; a probe on the network only when a search ran - not seen there is not "not found"
+        looked = net is not None or not where.startswith(("host", "net"))
+        print(f"Kvasir probe ({where}), " + (
+            "not found:" if looked else "not looked for (the network not searched):"))
+        printed(p, None)
 
 
 # ---- wait-for, trace, log --------------------------------------------------------------------
@@ -605,14 +798,15 @@ def trace(s: Session, args) -> None:
 
 
 def log_rows(tree: trees.Tree, control: Path, *, grep: str | None = None, since_mark: bool = False,
-             since_ms: float | None = None, last: int = 40, level: str | None = None,
+             since_done: bool = False, since_ms: float | None = None, last: int = 40, level: str | None = None,
              modules: list[str] | None = None, not_modules: list[str] | None = None) -> tuple[list[str], dict]:
     """The printer's log history as text lines, filtered by the printer (level, module) and here (grep, ms), and the
     history's end record. Raises the printer's ControlError and OSError."""
     filters = {"min_level": level, "modules": modules,
                "not_modules": not_modules}
-    if since_mark:
-        filters["since_seq"] = printer.mark_seq(tree, control)
+    if since_mark or since_done:
+        filters["since_seq"] = printer.mark_seq(
+            tree, control, done=since_done)
     elif grep is not None or since_ms is not None:
         filters["since_seq"] = 0
     else:
@@ -654,6 +848,39 @@ def log(s: Session, args) -> None:
 # ---- peek, poke ------------------------------------------------------------------------------
 
 
+def address_piece(text: str) -> Symbol | None:
+    """0xADDRESS:LENGTH, a piece of the target's memory no symbol names (a register); None for anything else - a
+    symbol's name never starts with a digit."""
+    m = re.fullmatch(r"(0[xX][0-9a-fA-F_]+)(?::(.*))?", text)
+    if not m:
+        return None
+    if m.group(2) is None:
+        die(f"an address needs a length: {m.group(1)}:4 is one word")
+    address = int(m.group(1), 16)
+    size = int(m.group(2), 0) if re.fullmatch(
+        r"0[xX][0-9a-fA-F]+|[1-9][0-9]*", m.group(2)) else 0
+    if not 1 <= size <= READ_BYTES:
+        die(f"{text}: the length is 1 to {READ_BYTES} bytes")
+    if address + size > 1 << 32:
+        die(f"{text}: past the 32-bit address space")
+    return Symbol(address, size, f"0x{address:08x}:{size}")
+
+
+def is_address(piece: Symbol) -> bool:
+    return piece.name.startswith("0x")
+
+
+def show_block(address: int, raw: bytes) -> str:
+    """Memory at a plain address: four words a line, each line with its address - bytes where it is no whole words."""
+    unit = 4 if address % 4 == 0 and len(raw) % 4 == 0 else 1
+    rows = []
+    for at in range(0, len(raw), 16):
+        row = raw[at:at + 16]
+        rows.append(f"  0x{address + at:08x}  " + " ".join(
+            f"{int.from_bytes(row[i:i + unit], 'little'):0{2 * unit}x}" for i in range(0, len(row), unit)))
+    return "\n".join(rows)
+
+
 def show(name: str, size: int, raw: bytes) -> str:
     number = int.from_bytes(raw, "little") if raw and size <= 8 else None
     value = f"{number} (0x{number:x})" if number is not None else raw.hex(" ")
@@ -661,7 +888,7 @@ def show(name: str, size: int, raw: bytes) -> str:
 
 
 def wants_types(args, wanted) -> bool:
-    return args.typed or any(size not in (1, 2, 4, 8) for _, size, _ in wanted)
+    return args.typed or any(w.size not in (1, 2, 4, 8) for w in wanted if not is_address(w))
 
 
 UNTIL = {"==": "eq", "!=": "ne", "<": "lt",
@@ -701,7 +928,8 @@ def peek_via_printer(tree: trees.Tree, control: Path, wanted, watch: int, interv
     """One line out, one line back, on the printer's own probe connection: about a millisecond
     a read, all symbols of a round back to back, stamped with the clock the log file uses."""
     limit = 1024 if typed else 64
-    req = req_read([(addr, min(size, limit)) for addr, size, _ in wanted])
+    req = req_read([(w.address, w.size if is_address(
+        w) else min(w.size, limit)) for w in wanted])
     with Connection(control, 2) as c:
         first = None
         samples = []
@@ -716,20 +944,25 @@ def peek_via_printer(tree: trees.Tree, control: Path, wanted, watch: int, interv
             except ControlError as e:
                 die(f"read through the printer: {e}")
             first = first or stamp
-            for (addr, size, name), raw in zip(wanted, data):
-                samples.append((stamp, addr, size, name, raw[:size]))
-    decoded = gdb_stub.decode_typed(tree, [(a, raw)
-                                    for _, a, _, _, raw in samples]) if typed else []
-    for i, (stamp, addr, size, name, raw) in enumerate(samples):
-        text = decoded[i] if typed and decoded[i] is not None else None
+            for w, raw in zip(wanted, data):
+                samples.append((stamp, w, raw[:w.size]))
+    named = [(w.address, raw) for _, w, raw in samples if not is_address(w)]
+    decoded = iter(gdb_stub.decode_typed(tree, named) if typed else [])
+    for stamp, w, raw in samples:
+        text = next(decoded, None) if not is_address(w) else None
         print(f"[{(stamp - first) / 1000:9.3f} ms] "
-              + (f"{display_name(name)} = {text}" if text is not None else show(name, size, raw)))
+              + (f"{display_name(w.name)} = {text}" if text is not None else
+                 f"{w.name}\n{show_block(w.address, raw)}" if is_address(w) and w.size > 8 else
+                 show(w.name, w.size, raw)))
     print(f"(via the printer; first read at unix {first / 1e6:.6f} s - the log's recv_time clock; "
           "the core kept running)")
 
 
-@command("peek", what="the peek", checks_build=True,
-         args=[arg("symbol", nargs="+"), arg("--watch", type=int, default=1, help="read this many times"),
+@command("peek", what="the peek",
+         args=[arg("symbol", nargs="+", metavar="SYMBOL|0xADDR:LEN",
+                   help="a symbol's regex, or an address with a length in bytes (_ allowed in the address): a "
+                        "register's read can have an effect, a FIFO loses an entry, a clear-on-read flag is gone"),
+               arg("--watch", type=int, default=1, help="read this many times"),
                arg("--interval-ms", type=int, default=200),
                arg("--until", help="'changed', '== N', '!= N', '< N', '> N': the printer watches"),
                arg("--timeout", type=float, default=10,
@@ -738,7 +971,15 @@ def peek_via_printer(tree: trees.Tree, control: Path, wanted, watch: int, interv
                    help="decode with the ELF's debug info (enums, structs, atomics)"),
                "stale_ok"])
 def peek(s: Session, args) -> None:
-    wanted = [s.image.one(p) for p in args.symbol]
+    pieces = [address_piece(p) for p in args.symbol]
+    if args.typed and (plain := next(filter(None, pieces), None)):
+        die(
+            f"--typed decodes a symbol by the ELF's debug info; {plain.name} is an address")
+    # a symbol's address is only right on this tree's build, a plain one needs none
+    if None in pieces:
+        s.check_build(args.stale_ok)
+    wanted = [piece or s.image.one(p)
+              for piece, p in zip(pieces, args.symbol)]
     control = s.control
     if args.until:
         peek_until(control, wanted, args)
@@ -751,7 +992,9 @@ def peek(s: Session, args) -> None:
          args=[arg("where", help="an address (0x..., _ allowed) or a SYMBOL regex"),
                arg("value", help="the 32-bit word, 0x... or decimal"), arg("--confirm",
                                                                            action="store_true"),
-               arg("--stale-ok", action="store_true", help="write to a symbol even if the board runs another build")])
+               arg("--stale-ok", action="store_true",
+                   help="write to a symbol even if the board runs another build"),
+               "take_over"])
 def poke(s: Session, args) -> None:
     try:
         address = int(args.where.replace("_", ""), 0)
@@ -775,46 +1018,49 @@ def poke(s: Session, args) -> None:
 # ---- profile ---------------------------------------------------------------------------------
 
 
+# a sample request's socket timeout beyond its duration: the printer gives a profile that does not end 3 s, and 3 s
+# more once it has stopped it (Profile.hpp profileEndGrace)
+SAMPLE_ANSWER_SLACK = 10
+
+
 @command("profile", what="the samples", checks_build=True,
          args=[arg("--seconds", type=float, default=10), arg("--top", type=int, default=30),
+               arg("--core", type=int, default=None, metavar="N",
+                   help="the chip's core to sample - only through a probe that samples by itself (default: the "
+                        "core the printer is attached to)"),
                arg("--inclusive", action="store_true",
                    help="also rank by inclusive time over the inline stack"),
                arg("--addresses", type=int, default=0, metavar="N",
                    help="also list the N hottest PCs, each with its ELF symbol and debug-info frame"),
                "stale_ok"])
 def profile(s: Session, args) -> None:
-    """DWT_PCSR sampled through the printer while the core runs, symbolised with inlined frames."""
+    """The core's sampled program counter (DWT_PCSR) while it runs - the printer's `sample`: taken by a probe that
+    samples by itself, else read by read through the printer - symbolised with inlined frames."""
     tree = s.tree
-    counts: collections.Counter = collections.Counter()
+    cores = [] if args.core is None else [args.core]
+    answers = []
     with Connection(s.control, 5) as c:
-        _, (demcr,) = words(c.ask(req_read_words([profiling.DEMCR])))
-        if not demcr & (1 << 24):
-            die("DEMCR.TRCENA is clear: the DWT is off, DWT_PCSR reads nothing")
-        request_pcs = req_read_words([profiling.DWT_PCSR] * READ_PIECES)
-        end = time.monotonic() + args.seconds
-        none = 0
-        while time.monotonic() < end:
-            for pc in words(c.ask(request_pcs))[1]:
-                if pc == profiling.PCSR_NONE:
-                    none += 1
-                else:
-                    counts[pc & ~1] += 1
+        for duration_ms in profiling.sample_durations(args.seconds, SAMPLE_MAX_MS):
+            answers.append(c.ask(req_sample(duration_ms, cores),
+                           timeout=duration_ms / 1000 + SAMPLE_ANSWER_SLACK))
+    got = profiling.sampled(answers, args.core)
+    counts = got.counts
     total = sum(counts.values())
     if not total:
         die("every sample read 0xFFFFFFFF: the core is halted, or runs Secure code without Secure "
-            "debug" if none else "no samples")
+            "debug" if got.none else "no samples")
+    # absent, it reads 0 (Cortex-M33 TRM r1p0 C3.2; Armv6-M and Armv7-M: RAZ)
     if set(counts) == {0}:
         die("DWT_PCSR reads 0: this core has no DWT_PCSR")
     outside = sum(n for a, n in counts.items() if not s.image.is_code(a))
-    frames = profiling.symbolize(tree.elf, counts)
-    ranked = profiling.rank_samples(counts, frames, args.top)
+    frames = profiling.symbolize(
+        tree.elf, [a for a in counts if s.image.is_code(a)])
+    ranked = profiling.rank_samples(counts, frames, args.top, s.image.is_code)
     table = s.image.functions
     short_names = profiling.symbol_names(table, counts)
     ranked["symbol"] = profiling.rank_by_symbol(
         counts, table, args.top, short_names)
-    print(f"{total} samples over {args.seconds:g} s ({total / args.seconds:,.0f}/s)"
-          + (f", {none} without a PC (0xFFFFFFFF)" if none else "")
-          + (f", {outside} outside the ELF's code" if outside else ""))
+    print(profiling.sampled_line(got, outside))
     for title, key in (("self", "self"), ("self, by ELF symbol (folded bodies say so)", "symbol"),
                        ("inclusive, over the inline stack", "inclusive"), ("source lines", "line")):
         if key == "inclusive" and not args.inclusive:
@@ -828,7 +1074,8 @@ def profile(s: Session, args) -> None:
             hit = profiling.symbol_at(table, address)
             where = f"{profiling.symbol_name(hit[1], short_names, 1)}+{address - hit[0]:#x}" if hit else "??"
             frame = (frames.get(address) or [
-                     {"FunctionName": "??", "FileName": "", "Line": 0}])[0]
+                     {"FunctionName": profiling.OUTSIDE if not s.image.is_code(address) else "??", "FileName": "",
+                      "Line": 0}])[0]
             print(f"{100 * n / total:6.1f} %  {address:#010x}  {where} | "
                   f"{frame['FunctionName']} {Path(frame['FileName']).name}:{frame['Line']}")
 

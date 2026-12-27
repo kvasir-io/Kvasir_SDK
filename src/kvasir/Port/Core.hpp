@@ -15,7 +15,9 @@
 //                                            startup(): FPU access (m4, m33), MSPLIM (m33)
 //   core/Fault.hpp                           Fault::Core::Snapshot snapshot(), void clearFaultStatus(),
 //                                            void log(std::uint32_t const* frame, std::uint32_t excReturn,
-//                                            Snapshot const&) (the COREFAULT line), EarlyInitList (Startup actions)
+//                                            Snapshot const&) (the COREFAULT line), void logRecorded(Snapshot const&)
+//                                            (the boot report's line that names a recorded fault; empty on a core
+//                                            without fault status registers), EarlyInitList (Startup actions)
 //   cmake/core.cmake                         the target flags and the core SVD's svd_convert()
 // A core header names no chip header: a chip fact (Nvic::InterruptOffsetTraits<Tag::User>) is read when a firmware
 // instantiates something.

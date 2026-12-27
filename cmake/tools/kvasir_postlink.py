@@ -4,7 +4,8 @@ util.cmake (target_configure_kvasir) registers it as the image's one SDK POST_BU
 
     kvasir_postlink.py <elf> --linker-file <ld> --objcopy <tool> --objdump <tool>
                        [--image-crc [--exclude START END]...] [--uf2-family <id>] [--stack-notes <file>]...
-                       [--stack-check] [--stack-exact] [--stack-objdump <llvm-objdump>] [--delete-on-failure]
+                       [--stack-check] [--stack-exact] [--stack-objdump <llvm-objdump>] [--warm-funcs]
+                       [--delete-on-failure]
 
 The steps, in this order (checks, then the CRC, then the artefacts, then the listing, then the size):
   ram_funcs       check_ram_funcs.py        every RAM function in RAM, nothing it reaches in flash
@@ -17,6 +18,8 @@ The steps, in this order (checks, then the CRC, then the artefacts, then the lis
                                             with --stack-exact a LOWER BOUND too (STACK_BOUND_EXACT); it disassembles
                                             with --stack-objdump (an llvm-objdump; default: the one in PATH).
                                             After image_crc: the report is newer than the ELF it describes
+  warm_funcs      warm_funcs.py             with --warm-funcs (WARM_FUNCS): <name>_warm.txt, the flash functions that the
+                                            hot code calls and nobody marked (silent, fails nothing); reads <name>.map
   images          elf_image.py              <name>_flash.{bin,hex,uf2,elf}, _eeprom*, from the load view
   lst             objdump | beautify_lst.py <name>.lst (streamed: no raw listing) of every section the image loads
   size            pretty_size.py            the memory table
@@ -47,6 +50,7 @@ import find_undefined_refs  # noqa: E402
 import patch_image_crc  # noqa: E402
 import pretty_size  # noqa: E402
 import stack_bound  # noqa: E402
+import warm_funcs  # noqa: E402
 from kvasir_elf import Elf  # noqa: E402
 
 
@@ -98,6 +102,8 @@ def steps(args, elf):
                                json=Path(f'{prefix}_stack.json'), path=False, check=args.stack_check,
                                exact=args.stack_exact, quiet=True, fp=False, objdump=args.stack_objdump)
     yield 'stack', lambda: run_tool(lambda: stack_bound.run(stack, elf=elf))
+    if args.warm_funcs:
+        yield 'warm_funcs', lambda: run_tool(lambda: warm_funcs.run(elf, path, f'{prefix}.map', f'{prefix}_warm.txt'))
     uf2 = int(args.uf2_family, 0) if args.uf2_family else None
     yield 'images', lambda: run_tool(lambda: elf_image.run(elf, args.elf, prefix, uf2, args.objcopy))
 
@@ -135,6 +141,7 @@ def main(argv=None):
     ap.add_argument('--stack-check', action='store_true')
     ap.add_argument('--stack-exact', action='store_true')
     ap.add_argument('--stack-objdump')
+    ap.add_argument('--warm-funcs', action='store_true')
     ap.add_argument('--delete-on-failure', action='store_true')
     args = ap.parse_args(argv)
     try:

@@ -14,6 +14,8 @@
 "chip_rp2040/cmake/chip.cmake: old wording: old image" = "the flash sequence: core 1, launched by the image before the flash, runs on through the erase"
 "chip_rp2350/cmake/chip.cmake: old wording: old image" = "the flash sequence: core 1, launched by the image before the flash, runs on through the erase"
 "Kvasir_SDK/src/kvasir/StartUp/SecondaryCore.hpp: old wording: old image" = "a core-0-only debugger restart can meet core 1 still running the image before the restart"
+"kvasir_devices/src/kvasir/Swd/targets/Rp2350Flash.hpp: old wording" = "the target's firmware before the flash: what it left running and set up when the flash stub starts"
+"kvasir_devices/test/swd/{SimRp2350.hpp,rp2350_flash_test.cpp}: old wording" = "the simulated target's firmware and flash contents before the flash"
 
 # --- forwarding headers that are an API, not an old path -----------------------------------------------------------
 "core_cortex_{m0plus,m33,m4}/src/core/*.hpp: forwarding header" = "the per-core spelling core/<X>.hpp of the common implementation: a chip and its firmware include their core's header, the core says where it lives"
@@ -34,12 +36,18 @@
 "Kvasir_SDK/src/kvasir/Atomic/CriticalSection.hpp: alias" = "the build's default policy (one per core configuration), and the documented spelling Kvasir::criticalSection of the function beside its policies in Atomic"
 "Kvasir_SDK/src/kvasir/Atomic/Sync.hpp: alias" = "the build's default queue synchronisation, one per core configuration"
 "Kvasir_SDK/src/kvasir/Register/Diagnostic.hpp: alias: using ::Kvasir::Diagnostic::Text;" = "the register diagnostics build their messages from Diagnostic::Text"
+"Kvasir_SDK/uc_log/host/uc_log/probe/PlaceKeeper.hpp: alias" = "the boot ledger's nested type (uc_log::printer::BootLedger::ReadBoot), spelled short in uc_log::probe"
 "Kvasir_SDK/src/kvasir/StartUp/Checks.hpp: alias" = "the Startup checks build their reports from the resource diagnostics' pieces"
 
 # --- external formats and terms -----------------------------------------------------------------------------------------
 "kvasir_devices/src/kvasir/Net/Mdns.hpp: legacy" = "RFC 6762 section 6.7 'legacy unicast': a querier from a port other than 5353"
 "kvasir_devices/test/net_fuzz/fuzz_services.cpp: legacy" = "RFC 6762 section 6.7 'legacy unicast' queries in the fuzz input"
 "kvasir_devices/test/net/test_mdns.cpp: legacy" = "RFC 6762 section 6.7 'legacy unicast' queries and their answers"
+"kvasir_devices/test/net/test_mdns_querier.cpp: legacy" = "RFC 6762 section 6.7 'legacy unicast' answers, as a querier receives them"
+"kvasir_devices/test/net/mutants/{fuzz_services,test_mdns}.py: legacy" = "the mutants of the RFC 6762 section 6.7 'legacy unicast' code"
+"kvasir_devices/test/net_fuzz/fuzz_services_seeds.py: legacy" = "seeds with RFC 6762 section 6.7 'legacy unicast' queries"
+"kvasir_devices/docs/Net/{Fuzzing,Mdns}.md: legacy" = "RFC 6762 section 6.7 'legacy unicast', described"
 
 # --- wording that is no compat -----------------------------------------------------------------------------------------
+"kvasir_devices/test/net_live/live_matrix.py: version marker" = "a record's key: the impaired wire its cell ran on"
 "kvasir_devices/tools/net_check_docs.py: old wording: renamed to `" = "the docstring's example of what the check finds: a doc naming an identifier the code renamed"

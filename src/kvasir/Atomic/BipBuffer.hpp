@@ -41,8 +41,10 @@ struct BipBuffer {
     static constexpr auto acquire = TSync::loadMemoryOrder;
     static constexpr auto release = TSync::storeMemoryOrder;
 
-    /// Exactly n contiguous elements, or an empty span. Taking a reservation replaces the last one.
+    /// Exactly n contiguous elements, or an empty span. Taking a reservation replaces the last one, an empty one too: a
+    /// commit after it publishes nothing.
     std::span<T> writeReserve(std::size_t n) {
+        resLen_ = 0;
         if(n == 0 || n > Size) { return {}; }
         IndexType const w = write_.load(std::memory_order_relaxed);   // own index
         IndexType const r = read_.load(acquire);   // the reader's progress, and its reads done
@@ -57,6 +59,7 @@ struct BipBuffer {
 
     /// The largest run free now at the write position, or after the wrap when nothing is left before the end.
     std::span<T> writeReserveMax() {
+        resLen_           = 0;
         IndexType const w = write_.load(std::memory_order_relaxed);
         IndexType const r = read_.load(acquire);
         if(w >= r) {
@@ -68,20 +71,22 @@ struct BipBuffer {
         return {};
     }
 
-    /// Publish the first k elements of the last reservation (k <= its size); k == 0 publishes nothing.
+    /// Publish the first k elements of the open reservation (k <= its size); k == 0 publishes nothing. The reservation
+    /// is used up: a second commit, or one without a reservation, publishes nothing.
     void writeCommit(std::size_t k) {
-        if(k == 0) { return; }   // a wrap with nothing in it never happened
-        if(k > resLen_) { k = resLen_; }
+        k       = std::min(k, static_cast<std::size_t>(resLen_));
+        resLen_ = 0;
+        if(k == 0) { return; }   // write_ stays, and a wrap with nothing in it never happened
         if(resWraps_) {
             // the data before the wrap ends here; ordered by the release below
             wrapEnd_.store(write_.load(std::memory_order_relaxed), std::memory_order_relaxed);
         }
         TSync::fence();
         write_.store(static_cast<IndexType>(resAt_ + k), release);
-        resLen_ = 0;
     }
 
-    /// Copy in as much of `in` as fits, in up to two runs; how many were taken.
+    /// Copy in as much of `in` as fits, in up to two runs; how many were taken. It takes reservations of its own,
+    /// which replace an open one.
     std::size_t write(std::span<T const> in) {
         std::size_t done = 0;
         for(int run = 0; run != 2 && done != in.size(); ++run) {

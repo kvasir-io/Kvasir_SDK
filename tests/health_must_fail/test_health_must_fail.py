@@ -85,7 +85,7 @@ CASES = [
          "void f() { Kvasir::Health::OnStarvation::StopFeeding p; (void)p; }\n",
          ["OnStarvation"], head=CHECK_HEAD),
     Case("Health/Check.hpp alone has no AnnouncedReset",
-         "void f() { (void)Kvasir::AnnouncedReset::announce(1); }\n",
+         "void f() { (void)Kvasir::AnnouncedReset::announce(); }\n",
          ["AnnouncedReset"], head=CHECK_HEAD),
     Case("control: LinkCheck on a part with link()",
          "void f() { Kvasir::Health::LinkCheck<Part, C>::turn(); }\n",

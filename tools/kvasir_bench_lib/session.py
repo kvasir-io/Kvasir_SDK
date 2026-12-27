@@ -5,7 +5,7 @@ from pathlib import Path
 
 from uc_log_client import Connection, req_read_words, req_records, req_write, words  # noqa: E402
 
-from . import die, note, printer, refuse, svd, trees
+from . import die, note, owners, printer, refuse, svd, trees
 from .image import Image
 
 
@@ -16,8 +16,13 @@ class Session:
     note = staticmethod(note)
     refuse = staticmethod(refuse)
 
-    def __init__(self, tree: trees.Tree, what: str = "this command"):
-        self.tree, self.what = tree, what
+    def __init__(self, tree: trees.Tree, what: str = "this command", acts: bool = False, take_over: bool = False):
+        # acts: the command changes the board (flash, reset, poke ...) - through a printer on another probe than
+        # the tree's it is refused, where one that only looks says whose answers these are (printer.check_serving);
+        # so it is on another session's board, unless take_over (printer.check_owner)
+        self.tree, self.what, self.acts, self.take_over = tree, what, acts, take_over
+        # a command that starts the board anew: what a wait-for is told until it has (printer.note_undone)
+        self.undone: str | None = None
         self._control: Path | None = None
         self._connection: Connection | None = None
 
@@ -36,7 +41,8 @@ class Session:
     def need(self, what: str) -> Path:
         """The printer's control socket, found or started once; `what` names the reason when one is started."""
         if self._control is None:
-            self._control = printer.need_printer(self.tree, what)
+            self.check_owner()
+            self._control = printer.need_printer(self.tree, what, self.acts)
         return self._control
 
     @property
@@ -49,10 +55,20 @@ class Session:
 
     def check_build(self, stale_ok: bool) -> None:
         """Rule 3: the board runs this tree's build (the printer's firmware check), else refuse."""
-        if self._control is None:
-            self._control = printer.need_printer(
-                self.tree, "the firmware check")
-        printer.check_build(self.tree, self._control, stale_ok)
+        printer.check_build(self.tree, self.need(
+            "the firmware check"), stale_ok)
+
+    def check_owner(self) -> None:
+        """A command that changes the board: not on another session's (its printer, its claim), unless --take-over."""
+        if self.acts:
+            printer.check_owner(self.tree, self.take_over)
+
+    def mark(self) -> None:
+        """What wait-for and `log --since-mark` show starts here: right before the flash or reset is sent."""
+        printer.set_mark(self.tree, self.control)
+        if self.undone is not None:
+            # from the mark on: the board may start anew now
+            printer.note_undone(self.tree.log_dir, self.undone)
 
     def confirm(self, action: str, confirmed: bool) -> None:
         """Rule 4: the repo's .kvasir_bench.json may say that `action` does something physical."""
@@ -102,6 +118,8 @@ COMMON = {
     "stale_ok": arg("--stale-ok", action="store_true", help="read symbols even if the board runs another build"),
     "confirm": arg("--confirm", action="store_true",
                    help="the repo's .kvasir_bench.json says this does something physical"),
+    "take_over": arg("--take-over", action="store_true",
+                     help="another session's printer, or its claim on the probe, is this session's from now on"),
 }
 
 
@@ -113,24 +131,30 @@ class Command(typing.NamedTuple):
     # BUILD TARGET given: the command gets a Session; else None (status, printer status)
     target: bool
     what: str                       # need_printer's reason when it starts one
-    confirm: str | None             # rule 4's action, checked first
+    # rule 4's action, checked first; a command that has one changes the board
+    confirm: str | None
     checks_build: bool              # rule 3, checked before the command's own work
+    # it builds the target first (unless --no-build): no ELF yet is no error
+    builds: bool = False
+    # it starts the board anew: wait-for looks behind it, and is told when it did not happen
+    marks: bool = False
 
 
 REGISTRY: list[Command] = []
 
 
 # The guards run in this order, before the command's own code (the order the commands had by hand):
-#   confirm (flash, reset, panic as "reset")  ->  the build check (crash, ub, stack, trace, peek, snapshot,
-#   coverage, profile, panic)  ->  the command, which asks for the printer when it first needs it.
-# poke checks the build itself, and only for a symbol (an address needs no build).
+#   the owner (what changes the board)  ->  confirm (flash, reset, panic as "reset")  ->  the build check (crash, ub,
+#   stack, trace, snapshot, coverage, profile, panic)  ->  the command, which asks for the printer when it first needs
+#   it.
+# peek and poke check the build themselves, and only for a symbol (an address needs no build).
 def command(*path: str, args=(), target: bool = True, what: str = "this command", confirm: str | None = None,
-            checks_build: bool = False):
+            checks_build: bool = False, builds: bool = False, marks: bool = False):
     """Registers `fn(session, args)` under `path`; without a target the session is None (the command reads
     args.build / args.target itself, if it has them)."""
     def wrap(fn):
         REGISTRY.append(Command(path, fn, list(args),
-                        target, what, confirm, checks_build))
+                        target, what, confirm, checks_build, builds, marks))
         return fn
     return wrap
 
@@ -139,9 +163,53 @@ def run(cmd: Command, args) -> None:
     if not cmd.target:
         cmd.fn(None, args)
         return
-    with Session(trees.Tree(args.build, args.target), cmd.what) as s:
+    if not cmd.marks:
+        run_on_target(cmd, args)
+        return
+    asked = f"{cmd.what} asked for last"
+    # every tree BUILD can mean: one that is refused for its words is refused before there is a Tree
+    log_dirs = [trees.log_dir_in(b, args.target)
+                for b in trees.build_dirs(args.build)]
+    undone = f"{asked} has not ended (it was cut off, or still runs)"
+    for d in log_dirs:
+        printer.note_undone(d, undone)
+    try:
+        run_on_target(cmd, args, undone)
+    except BaseException as e:
+        refused = isinstance(e, SystemExit) and e.code == 4
+        for d in log_dirs:
+            printer.say_undone(
+                d, f"{asked} {'was refused, nothing was done' if refused else 'failed'}")
+        raise
+    for d in log_dirs:
+        printer.forget_undone(d)
+
+
+def run_on_target(cmd: Command, args, undone: str | None = None) -> None:
+    # a command that builds first takes a target that is configured and not built yet
+    built = not (cmd.builds and not getattr(args, "no_build", False))
+    tree = trees.from_options(args, built)
+    with Session(tree, cmd.what, cmd.confirm is not None, getattr(args, "take_over", False)) as s:
+        s.undone = undone
+        # one that only looks too: a script detached from its claude is told by that later
+        owners.join_all(tree.log_dir)
+        s.check_owner()
         if cmd.confirm:
             s.confirm(cmd.confirm, args.confirm)
         if cmd.checks_build:
             s.check_build(args.stale_ok)
         cmd.fn(s, args)
+
+
+def refused_words(words: list[str]) -> None:
+    """A command line the parser refused. It may have been a flash or a reset, and the wait-for behind it asks the
+    same as behind one that was refused later: BUILD TARGET are two words of it that name a target's log directory."""
+    cmd = next((c for c in REGISTRY if c.marks and list(
+        c.path) == words[:1]), None)
+    if cmd is None:
+        return
+    for build, target in zip(words[1:], words[2:]):
+        for b in trees.build_dirs(build):
+            if (log_dir := trees.log_dir_in(b, target)).is_dir():
+                printer.note_undone(
+                    log_dir, f"{cmd.what} asked for last was refused, nothing was done")

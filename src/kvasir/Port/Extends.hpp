@@ -34,6 +34,7 @@
 // firmware that runs run<Hook>() / runTurn<Hook>() then does not compile if A or B is ALSO a listed entry with an
 // Extend on that Hook - the "runs twice a turn" trap, caught when a driver gains an Extends. Opt-in: a hand call that
 // is not declared (a nested wait loop that turns a bus once more) stays legal.
+// Turned<object> makes an entry of an object that has a turn() (below).
 // What this cannot enforce: that the application calls Startup::run<Hook::MainLoop>() at all, nor undeclared hand
 // calls.
 
@@ -145,6 +146,23 @@ struct DrivenByHand {
     static constexpr bool isStartupEntry
       = true;   // ListRules::hasMarker: it contributes nothing else
     using DrivenByHandComponents = brigand::list<Ts...>;
+};
+
+// An object of static storage as an entry: `Turned<codec>` in the Startup list, and run<Hook::MainLoop>() calls
+// codec.turn(), in list order, with what it returns. For a driver that is an object - a Device, a Bus of devices - in a
+// firmware that wants its whole main loop in the list:
+//
+//     constinit Codec codec{};
+//     using Startup = Kvasir::Startup::Startup<..., I2c, Kvasir::Startup::Turned<codec>>;
+//
+// A choice beside the usual one, not instead of it: an object that is a local of main or a member of the application
+// is turned there, by its owner. A driver nobody turns does nothing at all, and says nothing.
+template<auto& Object>
+    requires requires { Object.turn(); }
+struct Turned {
+    static decltype(Object.turn()) turn() { return Object.turn(); }
+
+    using Extends = Extend<Hook::MainLoop, &Turned::turn>;
 };
 
 namespace Detail {

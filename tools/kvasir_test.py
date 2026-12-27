@@ -4,6 +4,7 @@
     kvasir_test.py list BUILD TARGET
     kvasir_test.py run  BUILD TARGET [--no-flash] [--no-build] [--filter GLOB]... [--exclude GLOB]... [--board NAME]
                         [--stop-at-first-failure] [--repeat N] [--timeout S] [--junit FILE] [--json FILE]
+                        [--debug-probe WHERE | --jlink WHERE] [--printer-bin FILE] [--take-over]
     kvasir_test.py run  BUILD TARGET --done REGEX [--pass REGEX] ...      (a self-judging image: its DONE line)
 
 The list comes from the image's symbols, never from a boot: every listed test is a function
@@ -23,7 +24,8 @@ counter read. A test without its log line is reported "lines lost".
 
 Exit codes (as kvasir_bench.py): 0 every selected test passed or was skipped, 1 a test failed (or an argument / the
 build / the list was wrong), 2 timeout or an incomplete run, 3 the board is in trouble (the core halted, sanitizer
-reports), 4 refused by a guard, 77 the tree's probe is not on USB (ctest: skipped).
+reports), 4 refused by a guard (a stale board; another session's printer or claim, but for
+--take-over), 77 the tree's probe is not there (a J-Link or a Kvasir probe not on USB; ctest: skipped).
 
 `<repo>/.kvasir_test.json` (the repo above the build tree): {"boards": {"boardA": "build", "boardB": "build_b"},
 "skip": {"boardB": ["perf.*"]}} - --board NAME takes BUILD as the repo and the tree from "boards"; "skip" excludes
@@ -47,7 +49,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import kvasir_bench_lib  # noqa: E402,F401  (puts uc_log's tools on sys.path)
-from kvasir_bench_lib import printer, trees  # noqa: E402
+from kvasir_bench_lib import owners, printer, trees  # noqa: E402
 from kvasir_bench_lib.session import Session  # noqa: E402
 from uc_log_client import (ControlError, Connection, message_kind, req_flash, req_reset,  # noqa: E402
                            req_status, req_subscribe, request)
@@ -488,30 +490,42 @@ class Board(typing.Protocol):
     def read(self, address: int, size: int) -> bytes: ...
     def write(self, writes: list[tuple[int, int]]) -> None: ...
     def ub_count(self) -> int | None: ...
-    # the printer's firmware check: match, different, unchecked, ...
-    def firmware_state(self) -> str: ...
+    # why it does not run the tree's image, as far as the printer knows
+    def another_image(self) -> str | None: ...
     def pause(self) -> None: ...                    # a moment's wait before an access that met BoardBusy is retried
+
+
+def build_image(tree: trees.Tree) -> None:
+    """The target built in its tree (cmake): a failure ends the run."""
+    built = subprocess.run(["cmake", "--build", str(tree.build), "--target", tree.target],
+                           capture_output=True, text=True)
+    if built.returncode != 0:
+        bad = [l for l in (built.stdout + built.stderr).splitlines()
+               if re.search(r"error|FAILED|warning", l)]
+        fail("the build failed:\n" +
+             "\n".join((bad or built.stdout.splitlines())[-15:]))
 
 
 class PrinterBoard:
     """A Board through the target's printer (kvasir_bench_lib: started here when none runs, stopped at exit)."""
 
-    def __init__(self, tree: trees.Tree):
+    def __init__(self, tree: trees.Tree, take_over: bool = False):
         self.tree = tree
-        self.session = Session(tree, "kvasir_test")
+        # acts: a run flashes and resets - refused through a printer of the target on another probe than the tree's
+        self.session = Session(
+            tree, "kvasir_test", acts=True, take_over=take_over)
+
+    def check_owner(self) -> None:
+        """Refuses (exit 4) on another session's board: its printer, its claim on the probe."""
+        owners.join_all(self.tree.log_dir)
+        self.session.check_owner()
 
     @property
     def control(self) -> Path:
         return self.session.control
 
     def build(self) -> None:
-        built = subprocess.run(["cmake", "--build", str(self.tree.build), "--target", self.tree.target],
-                               capture_output=True, text=True)
-        if built.returncode != 0:
-            bad = [l for l in (built.stdout + built.stderr).splitlines()
-                   if re.search(r"error|FAILED|warning", l)]
-            fail("the build failed:\n" +
-                 "\n".join((bad or built.stdout.splitlines())[-15:]))
+        build_image(self.tree)
 
     def flash(self) -> int:
         printer.need_ram_image_printer(self.tree, self.control, "flash")
@@ -527,8 +541,8 @@ class PrinterBoard:
         printer.set_mark(self.tree, self.control)
         return printer.mark_seq(self.tree, self.control)
 
-    def firmware_state(self) -> str:
-        return str(request(self.control, req_status())["firmware"]["state"])
+    def another_image(self) -> str | None:
+        return printer.another_image(self.tree, request(self.control, req_status())["firmware"])
 
     def reset(self) -> None:
         try:
@@ -651,9 +665,9 @@ def run_once(board: Board, tests: list[TestId], selected: set[int], nm: str, opt
 
     # the printer's firmware check (the RAM copy of the build id, else the flash): a board that runs another image is
     # refused before a request goes to it - the printer does not decode that image's log, so its READY line (the check
-    # below) never comes
-    if board.firmware_state() == "different":
-        fail("the printer says the board runs another image than this tree's (flash it)", EXIT_REFUSED)
+    # below) never comes; the build before the tree's it does decode, but the addresses here are the tree's
+    if (another := board.another_image()) is not None:
+        fail(f"{another}: flash it", EXIT_REFUSED)
     state = decode_run_state(patient(lambda: board.read(
         run_at, 4 * (STATE_WORDS + 2)), board, now))
     current = int.from_bytes(
@@ -815,6 +829,16 @@ def probe_present(probe: str, host: str, usb: list[tuple[str, str, str]]) -> boo
     return any(probe.lstrip("0") == serial or probe == nick for serial, _, nick in usb)
 
 
+def debug_probe_present(usb_probe: str, on_usb: list[tuple[str, str, str]]) -> bool:
+    """A probe tree's Kvasir debug probe: one on USB is there when sysfs shows it (its serial number, or any); one
+    on the network counts as there, as a network J-Link does."""
+    if not usb_probe:
+        return True
+    if usb_probe == "any":
+        return bool(on_usb)
+    return any(usb_probe.upper() == serial for serial, _, _ in on_usb)
+
+
 def board_config(build: Path, board: str) -> tuple[Path, list[str]]:
     """--board: the tree and the skip list from the first .kvasir_test.json at or above BUILD."""
     for d in [build, *build.parents]:
@@ -829,7 +853,8 @@ def board_config(build: Path, board: str) -> tuple[Path, list[str]]:
     fail(f"--board {board}: no .kvasir_test.json at or above {build}")
 
 
-def main(argv: list[str] | None = None, usb: typing.Callable[[], list] = printer.probes_on_usb) -> int:
+def main(argv: list[str] | None = None, usb: typing.Callable[[], list] = printer.probes_on_usb,
+         kvasir_usb: typing.Callable[[], list] = printer.debug_probes_on_usb) -> int:
     p = argparse.ArgumentParser(prog="kvasir_test.py", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -839,6 +864,9 @@ def main(argv: list[str] | None = None, usb: typing.Callable[[], list] = printer
     for q in (lp, rp):
         q.add_argument("build")
         q.add_argument("target")
+        trees.probe_options(q)
+    rp.add_argument("--take-over", action="store_true",
+                    help="another session's printer, or its claim on the probe, is this session's from now on")
     rp.add_argument("--no-flash", action="store_true",
                     help="run against the image the board runs now")
     rp.add_argument("--no-build", action="store_true",
@@ -863,10 +891,10 @@ def main(argv: list[str] | None = None, usb: typing.Callable[[], list] = printer
         build, skips = Path(args.build), []
         if getattr(args, "board", None):
             build, skips = board_config(Path(args.build).resolve(), args.board)
-        tree = trees.Tree(str(build), args.target)
-        nm = tree.image.mangled_nm
+        args.build = str(build)
+        tree = trees.from_options(args)
         if args.cmd == "list":
-            tests, defined = tests_in(nm)
+            tests, defined = tests_in(tree.image.mangled_nm)
             for t in tests:
                 print(f"{t.index:3} {t.label}")
             forgotten = unlisted(tests, defined)
@@ -874,15 +902,25 @@ def main(argv: list[str] | None = None, usb: typing.Callable[[], list] = printer
                 print(
                     f"ERROR: {s}.{n} is defined but not listed (KVASIR_TEST_SUITE / Kvasir::Test::List)")
             return EXIT_FAIL if forgotten else EXIT_OK
-        if not probe_present(tree.probe, tree.host, usb()):
+        if tree.backend == "probe" and not debug_probe_present(tree.usb_probe, kvasir_usb()):
+            print(
+                f"kvasir_test: {tree.probe_text} is not there: no board, skipped", file=sys.stderr)
+            return EXIT_NO_BOARD
+        if tree.backend != "probe" and not probe_present(tree.probe, tree.host, usb()):
             print(
                 f"kvasir_test: probe '{tree.probe}' is not on USB: no board, skipped", file=sys.stderr)
             return EXIT_NO_BOARD
-        opts = Options(flash=not args.no_flash, build=not args.no_build, filters=args.filter,
+        board = PrinterBoard(tree, args.take_over)
+        board.check_owner()
+        # a run that builds reads the tests and the build id of the image it builds, not of the ELF before it (the
+        # READY line of the new image would say "another image")
+        if not args.no_flash and not args.no_build:
+            build_image(tree)
+        nm = tree.image.mangled_nm
+        opts = Options(flash=not args.no_flash, build=False, filters=args.filter,
                        excludes=args.exclude + skips, stop_at_first_failure=args.stop_at_first_failure,
                        repeat=max(1, args.repeat), timeout=args.timeout, sanitize=args.target.endswith("_sanitize"),
                        build_id=image_build_id(tree))
-        board = PrinterBoard(tree)
         if args.done:
             code, line = run_done_line(board, opts, args.done, args.passed)
             if args.junit:

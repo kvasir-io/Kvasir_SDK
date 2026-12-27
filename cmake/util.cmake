@@ -24,6 +24,7 @@ find_package(
     REQUIRED)
 
 include(${kvasir_cmake_dir}/jlink.cmake)
+include(${kvasir_cmake_dir}/probe.cmake)
 
 # kvasir::base, kvasir::sdk (with uc_log, added above), kvasir::test_support
 include(${kvasir_cmake_dir}/kvasir_sdk_targets.cmake)
@@ -154,6 +155,7 @@ set(KVASIR_LINK_INPUTS
     ${kvasir_cmake_dir}/tools/elf_image.py
     ${kvasir_cmake_dir}/tools/beautify_lst.py
     ${kvasir_cmake_dir}/tools/stack_bound.py
+    ${kvasir_cmake_dir}/tools/warm_funcs.py
     ${kvasir_cmake_dir}/tools/stack_bound_default.txt)
 
 # The image's post-link pipeline (cmake/tools/kvasir_postlink.py), one POST_BUILD command: the RAM function, reset entry
@@ -166,6 +168,7 @@ set(KVASIR_LINK_INPUTS
 # notes, the chip's (<CHIP_ROOT>/stack_bound.txt) and the firmware's (stack_notes); stack_check fails the link when a
 # bound is over its limit, stack_exact also when it is a LOWER BOUND (an indirect or boot-ROM call no note covers). It
 # disassembles with an llvm-objdump (KVASIR_LLVM_OBJDUMP, found once): a gcc toolchain's CMAKE_OBJDUMP is binutils'.
+# warm_funcs: the report of tools/warm_funcs.py, <target>_warm.txt (WARM_FUNCS).
 function(
     _kvasir_postlink
     target
@@ -173,7 +176,8 @@ function(
     image_crc
     stack_notes
     stack_check
-    stack_exact)
+    stack_exact
+    warm_funcs)
     set(_out "${CMAKE_CURRENT_BINARY_DIR}/${target}")
     set(_args --linker-file "${linker_file}" --objcopy ${CMAKE_OBJCOPY} --objdump ${CMAKE_OBJDUMP})
     foreach(_notes IN LISTS stack_notes)
@@ -213,6 +217,10 @@ function(
         _stack.json)
         list(APPEND _byproducts "${_out}${_suffix}")
     endforeach()
+    if(warm_funcs)
+        list(APPEND _args --warm-funcs)
+        list(APPEND _byproducts "${_out}_warm.txt")
+    endif()
     kvasir_chip_get(_uf2_family UF2_FAMILY)
     if(NOT _uf2_family STREQUAL "")
         list(APPEND _args --uf2-family ${_uf2_family})
@@ -379,6 +387,7 @@ function(target_configure_kvasir target)
         CORE1_SCRATCH_SIZE
         LINKER_FILE
         RAM_ONLY_LINKER_FILE
+        UF2_FAMILY
         JLINK_CONNECT_COMMANDS
         JLINK_PARK_SIGNATURE
         JLINK_STALL_SIGNATURE
@@ -438,14 +447,30 @@ function(target_configure_kvasir target)
     # JLINK_IP / JLINK_PROBE: this image's own J-Link, over the cache variables of the same name -- for a desk with one
     # probe per board, where one machine-wide setting would point every product at the same one. Either one given names
     # the whole connection: JLINK_PROBE alone is that probe on USB even when the cache's JLINK_IP is set.
-    if(A_JLINK_IP OR A_JLINK_PROBE)
+    #
+    # KVASIR_DEBUG_PROBE: the board is on a Kvasir debug probe instead (kvasir.cmake has the forms) - this image's own
+    # value, or the cache variable of the same name. What an image names itself goes before the tree's: its
+    # KVASIR_DEBUG_PROBE, then its J-Link, then the tree's KVASIR_DEBUG_PROBE, then the tree's J-Link. On a probe the
+    # J-Link variables are not read: _connection is what target_add_uc_log_rtt_jlink gets for either.
+    set(_debug_probe "")
+    if(A_KVASIR_DEBUG_PROBE)
+        set(_debug_probe "${A_KVASIR_DEBUG_PROBE}")
+    elseif(A_JLINK_IP OR A_JLINK_PROBE)
         set(_jlink_ip "${A_JLINK_IP}")
         set(_jlink_probe "${A_JLINK_PROBE}")
         set_target_properties(${target} PROPERTIES KVASIR_JLINK_IP "${A_JLINK_IP}" KVASIR_JLINK_PROBE
                                                                                    "${A_JLINK_PROBE}")
+    elseif(KVASIR_DEBUG_PROBE)
+        set(_debug_probe "${KVASIR_DEBUG_PROBE}")
     else()
         set(_jlink_ip "${JLINK_IP}")
         set(_jlink_probe "${JLINK_PROBE}")
+    endif()
+    if(_debug_probe)
+        debug_probe_arguments(_connection "${_debug_probe}")
+        set_target_properties(${target} PROPERTIES KVASIR_DEBUG_PROBE "${_debug_probe}")
+    else()
+        set(_connection JLINK_IP "${_jlink_ip}" JLINK_PROBE "${_jlink_probe}")
     endif()
 
     # A second core is opt-in. Without CORE1_STACK_SIZE the image is single-core and, by contract, identical to what it
@@ -521,6 +546,24 @@ function(target_configure_kvasir target)
             target_compile_definitions(${target} PUBLIC KVASIR_HOT_FUNCS_RAM=1)
         else()
             target_compile_definitions(${target} PUBLIC KVASIR_HOT_FUNCS_FLASH=1)
+        endif()
+    endif()
+
+    # WARM_FUNCS: `ram` puts the small functions the hot ones call (KVASIR_WARM_FUNC, Util/attributes.hpp) beside them
+    # in RAM, and the post-link writes <target>_warm.txt, what the RAM code still calls in flash. `off` is the default:
+    # the attribute is empty and the image unchanged. Only with HOT_FUNCS ram: from flash their callers gain nothing by
+    # it.
+    set(_warm_funcs OFF)
+    if(A_WARM_FUNCS AND NOT A_WARM_FUNCS STREQUAL "off")
+        if(NOT A_WARM_FUNCS STREQUAL "ram")
+            message(FATAL_ERROR "${target}: WARM_FUNCS ${A_WARM_FUNCS}: off or ram")
+        endif()
+        if(NOT "${A_HOT_FUNCS}" STREQUAL "ram")
+            message(FATAL_ERROR "${target}: WARM_FUNCS ram needs HOT_FUNCS ram")
+        endif()
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            target_compile_definitions(${target} PUBLIC KVASIR_WARM_FUNCS_RAM=1)
+            set(_warm_funcs ON)
         endif()
     endif()
 
@@ -610,8 +653,14 @@ function(target_configure_kvasir target)
         endif()
         list(APPEND _stack_notes "${_notes}")
     endif()
-    _kvasir_postlink(${target} ${_linker_file} "${A_IMAGE_CRC}" "${_stack_notes}" "${A_STACK_BOUND_CHECK}"
-                     "${A_STACK_BOUND_EXACT}")
+    _kvasir_postlink(
+        ${target}
+        ${_linker_file}
+        "${A_IMAGE_CRC}"
+        "${_stack_notes}"
+        "${A_STACK_BOUND_CHECK}"
+        "${A_STACK_BOUND_EXACT}"
+        ${_warm_funcs})
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         # gcc's LTO link writes one <elf>.ltrans<N>.ltrans.{su,ci} per partition (the stack bound's frames,
         # arm_gcc.cmake): the files of an earlier link with more partitions must not be read as this one's
@@ -653,21 +702,38 @@ function(target_configure_kvasir target)
     target_compile_options(${target} PUBLIC ${optimize_option_${_s}} ${sanitize_flags})
     target_link_options(${target} PUBLIC ${optimize_link_option_${_s}} ${linker_flags_${_s}})
 
-    # The J-Link this image's flash and log targets reach: the target's own (JLINK_IP / JLINK_PROBE) or else the
-    # JLINK_IP / JLINK_PROBE cache variables.
-    target_add_flash_jlink(
-        ${target}
-        ${_jlink_ram_only}
-        TARGET_MPU
-        ${_chip_MPU}
-        SWD_SPEED
-        ${SWD_SPEED}
-        JLINK_IP
-        ${_jlink_ip}
-        JLINK_PROBE
-        "${_jlink_probe}"
-        CONNECT_COMMANDS
-        ${_chip_JLINK_CONNECT_COMMANDS})
+    # What this image's flash and log targets reach (above): a Kvasir debug probe (probe.cmake), or the J-Link - the
+    # target's own (JLINK_IP / JLINK_PROBE) or else the JLINK_IP / JLINK_PROBE cache variables (jlink.cmake).
+    if(_debug_probe)
+        target_add_probe_targets(
+            ${target}
+            TARGET_MPU
+            ${_chip_MPU}
+            SWD_SPEED
+            ${SWD_SPEED}
+            KVASIR_DEBUG_PROBE
+            "${_debug_probe}"
+            DEBUG_KEY_FILE
+            "${UC_LOG_DEBUG_KEY_FILE}"
+            CONNECT_COMMANDS
+            ${_chip_JLINK_CONNECT_COMMANDS})
+    else()
+        target_add_flash_jlink(
+            ${target}
+            ${_jlink_ram_only}
+            TARGET_MPU
+            ${_chip_MPU}
+            SWD_SPEED
+            ${SWD_SPEED}
+            JLINK_IP
+            ${_jlink_ip}
+            JLINK_PROBE
+            "${_jlink_probe}"
+            UF2_FAMILY
+            "${_chip_UF2_FAMILY}"
+            CONNECT_COMMANDS
+            ${_chip_JLINK_CONNECT_COMMANDS})
+    endif()
     # a variant without the log (the variant table's LOG column) gets no log_<target>: it would wait for nothing
     set(_uc_log_no_log "")
     if(NOT _p_LOG)
@@ -677,21 +743,30 @@ function(target_configure_kvasir target)
     if(UC_LOG_RTT_VIA_DLL)
         set(_uc_log_rtt_via_dll RTT_VIA_DLL)
     endif()
+    set(_uc_log_rtt_via_printer "")
+    if(UC_LOG_RTT_VIA_PRINTER)
+        set(_uc_log_rtt_via_printer RTT_VIA_PRINTER)
+    endif()
+    set(_uc_log_leave_stuck "")
+    if(UC_LOG_LEAVE_STUCK)
+        set(_uc_log_leave_stuck LEAVE_STUCK)
+    endif()
     target_add_uc_log_rtt_jlink(
         ${target}
         ${_uc_log_ram_image}
         ${_uc_log_no_log}
         ${_uc_log_rtt_via_dll}
+        ${_uc_log_rtt_via_printer}
+        ${_uc_log_leave_stuck}
         TARGET_MPU
         ${_chip_MPU}
         SWD_SPEED
         ${SWD_SPEED}
-        JLINK_IP
-        ${_jlink_ip}
-        JLINK_PROBE
-        "${_jlink_probe}"
+        ${_connection}
         JLINK_SCRIPT_FILE
         "${JLINK_SCRIPT_FILE}"
+        DEBUG_KEY_FILE
+        "${UC_LOG_DEBUG_KEY_FILE}"
         DUPLEX_BASE_PORT
         ${DUPLEX_BASE_PORT}
         TRANSPORT
@@ -724,8 +799,8 @@ function(target_configure_kvasir target)
         # (RegisterFmt.hpp, RateLimiter.hpp, kvasir_devices, net, svd_converter's kvasir_bit.hpp) - a variant without
         # the log parses none of them. UC_LOG_USE_AGLIO: reflectable structs (aglio/glaze) are formattable,
         # LOG_REFLECTED_STRUCTS ON (the default) or OFF - an image that logs no struct saves glaze in every log TU, and
-        # one that does fails to compile with OFF ("undefined template remote_fmt::formatter<S>"). Both PUBLIC on the
-        # image: every TU agrees (formatter specializations), never set per TU.
+        # one that does fails to compile with OFF ("S has no remote_fmt::formatter", with the ways out). Both PUBLIC on
+        # the image: every TU agrees (formatter specializations), never set per TU.
         if(NOT DEFINED A_LOG_REFLECTED_STRUCTS OR A_LOG_REFLECTED_STRUCTS)
             set(_log_aglio 1)
         else()

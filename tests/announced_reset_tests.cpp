@@ -1,8 +1,15 @@
 // Tests for Kvasir::AnnouncedReset: the firmware's side of the reset handshake with the log
-// printer (uc_log JLinkRttReader). The printer is played by a scripted access: it answers the ack
+// printer (uc_log's reader). The printer is played by a scripted access: it answers the ack
 // after some polls, or never.
 #include "kvasir/Runtime/AnnouncedReset.hpp"
 #include "test_harness.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <type_traits>
 
 // what a chip package's chip/WaitBounds.hpp does: the fastest clock the polls are counted at, after the header (the
 // lookup is late)
@@ -12,25 +19,61 @@ struct Kvasir::Register::CpuHzCeiling<Kvasir::Tag::User> {
 };
 
 // what an application binds (AnnouncedReset::WatchdogFor, next to its watchdog's alias), here a watchdog that counts
-// its feeds and how many polls of a wait went by since the last one
+// its feeds, how many polls of a wait went by since the last one and how long that was
 namespace announced_reset_test {
 struct FeedLog {
-    std::uint64_t feeds{};
-    std::uint32_t pollsSinceFeed{};
-    std::uint32_t maxGap{};   // the most polls of a wait between two feeds
+    std::uint64_t             feeds{};
+    std::uint32_t             pollsSinceFeed{};
+    std::uint32_t             maxGap{};   // the most polls of a wait between two feeds
+    std::chrono::microseconds unfed{};    // the longest the fake clock ran without a feed
+    std::uint32_t             fedAt{};    // the fake clock's count at the last feed
 };
 
 inline FeedLog feedLog{};
+
+// a microsecond counter that advances `step` a read (0: stands still); `onRead` sees every new time
+inline std::uint32_t clockNow{};
+inline std::uint32_t clockStep{};
+inline void (*onRead)(std::uint32_t now){};
+
+inline std::uint32_t fakeClock() {
+    clockNow += clockStep;
+    feedLog.unfed = std::max(feedLog.unfed, std::chrono::microseconds{clockNow - feedLog.fedAt});
+    if(onRead != nullptr) { onRead(clockNow); }
+    return clockNow;
+}
+
+// the fake clock from `now` on, a fresh feed log
+inline void restart(std::uint32_t             now,
+                    std::chrono::microseconds step) {
+    clockNow  = now;
+    clockStep = static_cast<std::uint32_t>(step.count());
+    feedLog   = {.fedAt = now};
+}
 
 // what Detail::feedFor asks of the binding
 template<typename Hook>
 concept Bound = requires { typename Hook::type; };
 
+// what a wait costs on a chip without a microsecond counter, in core cycles: a poll's own work, put into its feed (33
+// is a poll of a Cortex-M4 image at the least cycles of its manual's Table 3-1, 100166), and its pause
+inline constexpr std::uint32_t ownCyclesPerPoll = 33;
+inline std::uint64_t           cyclesSpent{};
+
 struct FakeWatchdog {
     static void feed(Kvasir::Health::AnnouncedResetKey /*key*/) {
         ++feedLog.feeds;
         feedLog.pollsSinceFeed = 0;
+        feedLog.fedAt          = clockNow;
+        cyclesSpent += ownCyclesPerPoll;
     }
+};
+
+// Detail::PollPause as a target has it (the host's pauses for nothing)
+struct FakePause {
+    static constexpr std::uint32_t cycles = 1'000;
+
+    static void spin() { cyclesSpent += cycles; }
 };
 }   // namespace announced_reset_test
 
@@ -39,21 +82,24 @@ struct Kvasir::AnnouncedReset::WatchdogFor<Kvasir::Tag::User> {
     using type = announced_reset_test::FakeWatchdog;
 };
 
-#include <array>
-#include <cstdint>
-#include <optional>
-#include <type_traits>
-
-#if defined(                                                                                 \
-  KVASIR_TEST_UC_LOG_PRINTER)   // tests/CMakeLists.txt, where the nested uc_log checkout is
-    #include "uc_log/printer/AnnouncedReset.hpp"
-// the printer's side must use the same numbers
-static_assert(Kvasir::AnnouncedReset::magicValue == uc_log::printer::announced_reset::magicValue);
-static_assert(Kvasir::AnnouncedReset::hostArmed == uc_log::printer::announced_reset::hostArmed);
+#ifdef KVASIR_TEST_UC_LOG_HOST   // tests/CMakeLists.txt, where the nested uc_log checkout is
+    #include "uc_log/host_rtt/AnnouncedReset.hpp"
+// the host's side (the printer, a probe) must use the same numbers, and read the stay-away time as it was asked for
+static_assert(Kvasir::AnnouncedReset::magicValue == uc_log::host_rtt::announced_reset::magicValue);
+static_assert(Kvasir::AnnouncedReset::hostArmed == uc_log::host_rtt::announced_reset::hostArmed);
+static_assert(uc_log::host_rtt::announced_reset::Block{
+                .request = Kvasir::AnnouncedReset::nextRequest(0,
+                                                               std::chrono::seconds{4})}
+                .stayAway()
+              == std::chrono::seconds{4});
 #endif
 
 namespace {
 using namespace Kvasir::AnnouncedReset;
+using namespace std::chrono_literals;
+using announced_reset_test::fakeClock;
+using announced_reset_test::feedLog;
+using announced_reset_test::restart;
 
 // The block as words, the printer's answer scripted: `ackAfter` polls of ack after the request
 // it writes ack = request (nullopt: never).
@@ -69,9 +115,8 @@ struct ScriptedAccess {
         auto const i = static_cast<std::size_t>(f);
         if(f == Field::ack
            || (f == Field::magic && acked)) {   // a poll of the ack wait or of the grace
-            auto& log = announced_reset_test::feedLog;
-            ++log.pollsSinceFeed;
-            log.maxGap = log.pollsSinceFeed > log.maxGap ? log.pollsSinceFeed : log.maxGap;
+            ++feedLog.pollsSinceFeed;
+            feedLog.maxGap = std::max(feedLog.maxGap, feedLog.pollsSinceFeed);
         }
         if(f == Field::ack) {
             ++ackPolls;
@@ -92,15 +137,6 @@ struct ScriptedAccess {
 };
 
 constexpr Polls small{100, 7};
-
-// a microsecond counter that advances `step` a read (0: stands still)
-std::uint32_t clockNow{};
-std::uint32_t clockStep{};
-
-std::uint32_t fakeClock() {
-    clockNow += clockStep;
-    return clockNow;
-}
 }   // namespace
 
 int main() {
@@ -160,37 +196,41 @@ int main() {
     {
         ScriptedAccess a{.ackAfter = 0};
         a.words[2] = (7U << 16) | 41U;   // an earlier request that asked for 0.7 s
-        CHECK(announceVia(a, true, small, 9'350) == Outcome::acknowledged);
+        CHECK(announceVia(a, true, small, 9'350ms) == Outcome::acknowledged);
         CHECK_EQ(a.words[2], (94U << 16) | 42U);   // 9.35 s rounded up to 9.4 s, sequence + 1
         CHECK(announceVia(a, true, small) == Outcome::acknowledged);
         CHECK_EQ(a.words[2], 43U);   // no time asked: the printer's default
         a.words[2] = 0xFFFFU;
-        CHECK(announceVia(a, true, small, 10'000'000) == Outcome::acknowledged);
+        CHECK(announceVia(a, true, small, 10'000s) == Outcome::acknowledged);
         CHECK_EQ(a.words[2], (0xFFFFU << 16) | 1U);   // clamped to 6553.5 s, sequence never 0
+        CHECK(announceVia(a, true, small, std::chrono::milliseconds::max())
+              == Outcome::acknowledged);
+        CHECK_EQ(a.words[2], (0xFFFFU << 16) | 2U);
+        CHECK(announceVia(a, true, small, -5ms) == Outcome::acknowledged);
+        CHECK_EQ(a.words[2], 3U);   // below zero: the printer's default
     }
 
     Kvasir::Test::test("with a running microsecond counter the waits are timed, not counted");
     {
-        clockNow  = 0xFFFF'FF00U;   // across the counter's wrap
-        clockStep = 10;
+        restart(0xFFFF'FF00U, 10us);   // across the counter's wrap
         ScriptedAccess const a{.ackAfter = 30};
         // 50 polls of counted grace, but 200 us of time at 10 us a poll: ~20 polls
-        CHECK(announceVia(a, true, Polls{100'000, 50}, 0, &fakeClock, Waits{1'000'000, 200})
+        CHECK(announceVia(a, true, Polls{100'000, 50}, 0ms, &fakeClock, Waits{1s, 200us})
               == Outcome::acknowledged);
         CHECK(a.gracePolls >= 19 && a.gracePolls <= 21);
         ScriptedAccess const none{};
         // no answer: 1000 us at 10 us a read, long before the 100'000 counted polls
-        CHECK(announceVia(none, true, Polls{100'000, 50}, 0, &fakeClock, Waits{1'000, 200})
+        CHECK(announceVia(none, true, Polls{100'000, 50}, 0ms, &fakeClock, Waits{1ms, 200us})
               == Outcome::timedOut);
         CHECK(none.ackPolls >= 99 && none.ackPolls <= 101);
     }
 
     Kvasir::Test::test("a counter that stands still: counted polls after StillPolls");
     {
-        clockStep = 0;
+        restart(0, 0us);
         ScriptedAccess const a{};
-        Polls const          counted{Detail::pollsFor<>(Detail::stillUs) + 50, 5};
-        CHECK(announceVia(a, true, counted, 0, &fakeClock, Waits{1, 1}) == Outcome::timedOut);
+        Polls const          counted{Detail::pollsFor<>(Detail::stillFor) + 50, 5};
+        CHECK(announceVia(a, true, counted, 0ms, &fakeClock, Waits{1us, 1us}) == Outcome::timedOut);
         CHECK_EQ(a.ackPolls, counted.ack);
     }
 
@@ -219,25 +259,108 @@ int main() {
     {
         Block volatile block{magicValue, 0, 0, 0};
         CHECK(!printerListeningOn(block));
-        CHECK(!waitForPrinterOn(block, 10));   // a short bound: nobody arms it here
+        CHECK(!waitForPrinterOn(block, 10us));   // a short bound: nobody arms it here
         block.armed = hostArmed;
         CHECK(printerListeningOn(block));
-        CHECK(waitForPrinterOn(block, 10));
+        CHECK(waitForPrinterOn(block, 10us));
+    }
+
+    Kvasir::Test::test(
+      "waitForPrinterOn: a 3 s wait for a printer that never comes leaves no watchdog unfed");
+    {
+        Block const volatile block{magicValue, 0, 0, 0};
+        restart(0xFFFF'0000U, 100us);   // across the counter's wrap
+        CHECK(!waitForPrinterOn(block, 3s, &fakeClock));
+        // the counter moved on by the wait and no more than a few polls
+        std::chrono::microseconds const waited{announced_reset_test::clockNow - 0xFFFF'0000U};
+        CHECK(waited >= 3s && waited <= 3s + 1ms);
+        // fed once a poll: at most the poll and the read that started the wait apart
+        CHECK(feedLog.unfed <= 200us);
+        CHECK(feedLog.feeds >= 29'990 && feedLog.feeds <= 30'000);
+    }
+
+    Kvasir::Test::test("waitForPrinterOn: fed until the printer is back, then at once true");
+    {
+        static Block volatile block{magicValue, 0, 0, 0};
+        announced_reset_test::onRead = [](std::uint32_t now) {
+            if(now >= 1'000'000) { block.armed = hostArmed; }
+        };
+        restart(0, 100us);
+        CHECK(waitForPrinterOn(block, 3s, &fakeClock));
+        announced_reset_test::onRead = nullptr;
+        CHECK_EQ(announced_reset_test::clockNow, 1'000'000U);
+        CHECK(feedLog.unfed <= 200us);
+    }
+
+    Kvasir::Test::test("waitForPrinterOn: counted polls (no counter) feed once a poll too");
+    {
+        Block const volatile block{magicValue, 0, 0, 0};
+        feedLog = {};
+        CHECK(!waitForPrinterOn(block, 1ms));
+        CHECK_EQ(feedLog.feeds, std::uint64_t{Detail::pollsFor<>(Detail::CounterUs{1'000})});
+        feedLog = {};
+        CHECK(!waitForPrinterOn(block, 0us) && !waitForPrinterOn(block, -1s));   // no wait at all
+        CHECK_EQ(feedLog.feeds, std::uint64_t{0});
+    }
+
+    Kvasir::Test::test("waitForPrinterOn: a counted wait is near the time asked for");
+    {
+        Block const volatile block{magicValue, 0, 0, 0};
+        constexpr double hz               = 266e6;
+        feedLog                           = {};
+        announced_reset_test::cyclesSpent = 0;
+        CHECK(!waitForPrinterOn<announced_reset_test::FakePause>(block, 3s));
+        double const waited = static_cast<double>(announced_reset_test::cyclesSpent) / hz;
+        CHECK(waited >= 3.0 && waited <= 3.2);
+        // fed once a poll, the pause between two feeds
+        CHECK_EQ(feedLog.feeds, std::uint64_t{798'000});
+        // a counter that stands still: the same count
+        restart(0, 0us);
+        announced_reset_test::cyclesSpent = 0;
+        CHECK(!waitForPrinterOn<announced_reset_test::FakePause>(block, 3s, &fakeClock));
+        double const stopped = static_cast<double>(announced_reset_test::cyclesSpent) / hz;
+        CHECK(stopped >= 3.0 && stopped <= 3.2);
+    }
+
+    Kvasir::Test::test("a time longer than half the counter's range is cut to it, never wrapped");
+    {
+        CHECK(Detail::counterUs(3s) == Detail::CounterUs{3'000'000});
+        CHECK(Detail::counterUs(2h) == Detail::longestWait);
+        CHECK(Detail::counterUs(std::chrono::microseconds::max()) == Detail::longestWait);
+        CHECK(Detail::counterUs(-1us) == Detail::CounterUs::zero());
+        // the count for it: at least the time, cut to 32 bits where bare polls would need more
+        CHECK_EQ(Detail::pollsFor<>(Detail::counterUs(1us)), 133U);
+        CHECK_EQ(Detail::pollsFor<>(Detail::counterUs(1us), 1'000), 1U);
+        CHECK_EQ(Detail::pollsFor<>(Detail::counterUs(40s)), 0xFFFF'FFFFU);
+        CHECK_EQ(Detail::pollsFor<>(Detail::counterUs(40s), 1'000), 10'640'000U);
+        CHECK_EQ(Detail::pollsFor<>(Detail::longestWait, 1'000), 571'230'651U);
+    }
+
+    Kvasir::Test::test("waitForPrinterOn: a wait of hours ends, whatever count the polls meet");
+    {
+        static Block volatile block{magicValue, 0, 0, 0};
+        announced_reset_test::onRead = [](std::uint32_t) {
+            // 1 ms a poll: a wait still going on after 3 h ends as if a printer had come
+            if(feedLog.feeds > 3 * 3'600'000) { block.armed = hostArmed; }
+        };
+        restart(0, 1ms);
+        CHECK(!waitForPrinterOn(block, 2h, &fakeClock));
+        announced_reset_test::onRead = nullptr;
+        CHECK_EQ(feedLog.feeds, std::uint64_t{2'147'483});   // 35.8 min
     }
 
 #ifndef USE_UC_LOG
     Kvasir::Test::test(
       "without USE_UC_LOG the public calls are constants, even with the block armed");
     {
-        announced_reset_test::feedLog = {};
-        kvasir_announced_reset.armed  = hostArmed;
+        feedLog                      = {};
+        kvasir_announced_reset.armed = hostArmed;
         CHECK(announce() == Outcome::notArmed);
-        CHECK(announce(4'000) == Outcome::notArmed);
+        CHECK(announce(4s) == Outcome::notArmed);
         CHECK(!printerListening());
-        CHECK(!waitForPrinter(10));
+        CHECK(!waitForPrinter(10us));
         CHECK_EQ(kvasir_announced_reset.request, 0U);   // untouched
-        CHECK_EQ(announced_reset_test::feedLog.feeds,
-                 std::uint64_t{0});   // and the watchdog not fed
+        CHECK_EQ(feedLog.feeds, std::uint64_t{0});      // and the watchdog not fed
         kvasir_announced_reset.armed = 0;
     }
 #endif
@@ -254,8 +377,6 @@ int main() {
         // the 200 MHz the bound once assumed would wait ~0.375 s on a 266 MHz part
         CHECK(static_cast<std::uint64_t>(p.ack) * minCyclesPerPoll > 200'000'000ULL / 2);
     }
-
-    using announced_reset_test::feedLog;
 
     Kvasir::Test::test("the bound watchdog is fed at every poll of the ack wait and of the grace");
     {
@@ -328,6 +449,13 @@ int main() {
         CHECK_EQ(feedLog.feeds, std::uint64_t{defaultPolls<>().ack});
         kvasir_announced_reset.armed = 0;
         kvasir_announced_reset.ack   = kvasir_announced_reset.request;
+    }
+
+    Kvasir::Test::test("waitForPrinter() feeds it too, as the wait before a fatal reset does");
+    {
+        feedLog = {};
+        CHECK(!waitForPrinter(1ms));
+        CHECK_EQ(feedLog.feeds, std::uint64_t{Detail::pollsFor<>(Detail::CounterUs{1'000})});
     }
 #endif
 

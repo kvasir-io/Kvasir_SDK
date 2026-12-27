@@ -1,5 +1,6 @@
 # cmake/jlink.cmake alone: two images through target_add_flash_jlink, driven by -D cache variables
-# (tests/jlink_scripts/test_jlink_scripts.py). Configure only; -Djlinkexe=... stands in for JLinkExe.
+# (tests/jlink_scripts/test_jlink_scripts.py). -Djlinkexe=... stands in for JLinkExe; without it and without one on the
+# machine the targets say so.
 cmake_minimum_required(VERSION 3.25)
 project(jlink_scripts NONE)
 
@@ -20,6 +21,9 @@ if(TEST_CONNECT_COMMANDS)
 endif()
 if(TEST_RAM_ONLY)
     list(APPEND probe_args RAM_ONLY)
+endif()
+if(TEST_UF2_FAMILY)
+    list(APPEND probe_args UF2_FAMILY ${TEST_UF2_FAMILY})
 endif()
 
 foreach(image IN ITEMS img_a img_b)

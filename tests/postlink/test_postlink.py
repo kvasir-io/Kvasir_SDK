@@ -45,17 +45,19 @@ def link(tmp, source):
 
 class Postlink(unittest.TestCase):
     def test_order(self):
-        def names(*extra):
+        def names(*extra, warm=False):
             args = kvasir_postlink.argparse.Namespace(elf=Path('a.elf'), linker_file='x.ld', objcopy='o', objdump='d',
                                                       image_crc=bool(extra), exclude=[], uf2_family=None,
                                                       stack_notes=[], stack_check=False, stack_exact=False,
-                                                      stack_objdump=None)
+                                                      stack_objdump=None, warm_funcs=warm)
             return [name for (name, _step) in kvasir_postlink.steps(args, None)]
         self.assertEqual(
             names(), ['ram_funcs', 'reset_entry', 'undefined_refs', 'stack', 'images', 'lst', 'size'])
         # the stack report after the CRC patch: newer than the ELF it describes (kvasir_bench.py stack reads it so)
         self.assertEqual(names('crc'), ['ram_funcs', 'reset_entry', 'undefined_refs', 'image_crc', 'stack', 'images',
                                         'lst', 'size'])
+        self.assertEqual(names(warm=True), ['ram_funcs', 'reset_entry', 'undefined_refs', 'stack', 'warm_funcs',
+                                            'images', 'lst', 'size'])
 
     def test_run_tool(self):
         def tool(result):

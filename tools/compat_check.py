@@ -23,6 +23,9 @@ change. This tool finds the shapes such code takes, so that it does not come bac
   tool gate          a branch on an older tool: `if(POLICY ...)`, `CMAKE_VERSION VERSION_LESS`, a compiler-version
                      compare (`__clang_major__ <`), `-dumpversion`, `defined(__has_cpp_attribute)`-style guards around
                      a feature test, `sys.version_info <`
+  old example name   a capitalised value member in an example inside a comment (`// static constexpr auto WriteTime =
+                     20ms;`): every value member is lowerCamel, a KVASIR_CONFIG_OR knob spelled otherwise is not read
+                     and the default applies without a word, so an example copied from the comment does nothing
   alias              in a library header, at public namespace scope (not in a class, a function or a detail
                      namespace): a namespace alias or `using X = A::X;` under the target's own name, a
                      using-declaration (`using A::X;`, a second spelling of X), or `using X = Y;` naming a sibling of
@@ -187,6 +190,11 @@ LINE_PATTERNS = [
      r"\b__clang_major__\s*[<>]|\b__GNUC__\s*[<>]", ["__clang_major__", "__gnuc__"]),
     ("tool gate", "code", r"\bdefined\s*\(\s*__has_(?:cpp_attribute|embed|builtin|include|attribute)\s*\)",
      ["defined"]),
+    # a name with a lower-case letter: `UL`, `EP0` are no old spelling; a declared function's or type's name neither
+    ("old example name", "code",
+     r"(?://.*|/\*(?:(?!\*/).)*|^[ \t]*\*.*)\bstatic[ \t]+(?:inline[ \t]+)?constexpr[ \t]+(?:[^;`={(\n]*[\s&*>])[A-Z]\w*[a-z]\w*[ \t]*"
+     r"(?:=|\{|;|,|`|$)",
+     ["constexpr"]),
 ]
 
 STRUCTURAL = [("alias", "library header"), ("forwarding header", "header")]
@@ -702,6 +710,33 @@ FIXTURES = [
     ("src/a.hpp", "namespace Kvasir { using Clk = Hal::Clk; }", False, []),
     ("tests/a.hpp",
      "namespace Kvasir { using Retry = Kvasir::Retry; }", True, []),
+    # old example name
+    ("src/a.hpp", "/// 1.8 V needs 20 ms: `struct Slow { static constexpr auto WriteTime = 20ms; };`",
+     True, ["old example name"]),
+    ("src/a.hpp", "///     static constexpr std::array<Address7, 2> Addresses{0x48, 0x49};",
+     True, ["old example name"]),
+    ("src/a.hpp", "//   static constexpr unsigned Instance;\n",
+     True, ["old example name"]),
+    ("src/a.hpp", "/* the config:\n * static constexpr bool Cancellable, Deadlines;\n */",
+     True, ["old example name"]),
+    ("src/a.hpp", "/// wants it with a `static constexpr EngineFeatures Features` member",
+     True, ["old example name"]),
+    ("src/a.hpp", "/* static constexpr auto WriteTime = 20ms; */",
+     True, ["old example name"]),
+    ("src/a.hpp", "/// static inline constexpr auto WriteTime = 20ms;",
+     True, ["old example name"]),
+    ("src/a.hpp", "///     static constexpr bool Cancellable, deadlines;",
+     True, ["old example name"]),
+    ("src/a.hpp", "/// declares static constexpr bool Cancellable\n/// or nothing",
+     True, ["old example name"]),
+    ("src/a.hpp", "///     static constexpr auto EP0 = endpoint(0), UL = 1UL;", True, []),
+    ("src/a.hpp", "/* the size */ static constexpr std::size_t MaxChunk = 128;", True, []),
+    ("src/a.hpp",
+     "/// `struct Slow { static constexpr auto writeTime = 20ms; };`", True, []),
+    ("src/a.hpp", "/// `static constexpr` members the Config declares", True, []),
+    ("src/a.hpp", "///     static constexpr Step Read(Bytes);", True, []),
+    ("src/a.hpp", "///     static constexpr Hal::ClockMode mode = Hal::ClockMode::mode3;", True, []),
+    ("src/a.hpp", "static constexpr std::size_t MaxChunk = 128;", True, []),
     # forwarding header
     ("src/old/Name.hpp", "#pragma once\n// moved\n#include \"kvasir/Port/Name.hpp\"\n",
      False, ["forwarding header"]),

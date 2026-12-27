@@ -66,6 +66,7 @@
 #endif
 
 #include <cassert>
+#include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -351,8 +352,10 @@ namespace Detail {
     [[KVASIR_NOINIT]] inline std::uint32_t volatile fatalResetHeard;
 
     /// Before a fatal reset: let a reading host take the log (uc_log::drain(), nothing without a counting backend),
-    /// and wait, bounded (3 s at the fastest clock), for a printer that heard the previous fatal reset and is not
-    /// back yet. Nothing without uc_log.
+    /// and wait, bounded and the bound watchdog fed (AnnouncedReset::WatchdogFor), for a printer that heard the previous
+    /// fatal reset and is not back yet. The bound is 3 s by the chip's microsecond counter; on a chip without one it is
+    /// counted, up to 2.5 times that at the chip's fastest clock and longer below it (a crystal that failed; waitForPrinter()).
+    /// Nothing without uc_log.
     template<typename... Dummy>
         requires(sizeof...(Dummy) == 0)
     inline void beforeFatalReset() {
@@ -361,7 +364,7 @@ namespace Detail {
 #endif
 #ifdef USE_UC_LOG
         if(fatalResetHeard == fatalResetHeardMagic && !AnnouncedReset::printerListening()) {
-            (void)AnnouncedReset::waitForPrinter(3'000'000);
+            (void)AnnouncedReset::waitForPrinter(std::chrono::seconds{3});
         }
         fatalResetHeard = AnnouncedReset::printerListening() ? fatalResetHeardMagic : 0U;
 #endif

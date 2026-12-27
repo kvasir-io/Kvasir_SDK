@@ -1,5 +1,6 @@
-"""`profile`'s ranking: DWT_PCSR samples symbolised with inlined frames, by function, ELF symbol and source line.
-Mangled names are demangled on demand, streamed: a demangled template signature can run to megabytes."""
+"""`profile`'s samples and ranking: the printer's `sample` answers added up, symbolised with inlined frames, ranked by
+function, ELF symbol and source line. Mangled names are demangled on demand, streamed: a demangled template signature
+can run to megabytes."""
 import bisect
 import collections
 import json
@@ -16,11 +17,64 @@ from extract_sites import abbreviated, demangle, demanglers, find_demangler  # n
 from . import die
 
 
-# Armv8-M ARM (DDI0553B.y) D1.2.68 DWT_PCSR, Armv7-M ARM (DDI0403E) C1.6.5 DEMCR / C1.8.14, Armv6-M
-# (DDI0419E) the same addresses. Absent, it reads 0 (Cortex-M33 TRM r1p0 C3.2, v6-M/v7-M RAZ).
-DEMCR = 0xE000EDFC       # bit 24 TRCENA
-DWT_PCSR = 0xE000101C
-PCSR_NONE = 0xFFFFFFFF   # halted, no sample, or Secure code without Secure debug
+class Sampled(typing.NamedTuple):
+    """One core's samples of the program counter (DWT_PCSR), over one or more of the printer's `sample` answers."""
+    counts: collections.Counter   # address (bit 0 clear) -> samples
+    # reads of the sampled program counter: none + uncounted + unlisted + the counts
+    samples: int
+    # of them without an address: halted, asleep, or Secure code without Secure debug
+    none: int
+    # of them in no count (a probe's table, or the printer's, was full)
+    uncounted: int
+    # of them at addresses an answer left out (it lists the most sampled, to a limit)
+    unlisted: int
+    failed: int                   # reads, or bursts of them, the target did not answer
+    seconds: float                # how long was sampled
+
+
+def sample_durations(seconds: float, most_ms: int) -> list[int]:
+    """The `duration_ms` of the sample requests that make `seconds` together: each at most most_ms, at least 1."""
+    left = max(1, round(seconds * 1000))
+    out = []
+    while left > 0:
+        out.append(min(left, most_ms))
+        left -= out[-1]
+    return out
+
+
+def sampled(answers: list[dict], core: int | None) -> Sampled:
+    """The `sample` answers of one core added up. core None: the core the printer is attached to, the only one in
+    such an answer. Dies when an answer has no such core."""
+    counts: collections.Counter = collections.Counter()
+    totals = collections.Counter()
+    micros = 0
+    for answer in answers:
+        cores = [c for c in answer["cores"]
+                 if core is None or c["core"] == core]
+        if len(cores) != 1:
+            die(f"the printer's sample has {len(answer['cores'])} cores where one was asked for" if core is None
+                else f"the printer's sample has no core {core}")
+        micros += answer["lasted_us"]
+        for key in ("samples", "none", "uncounted", "failed"):
+            totals[key] += cores[0][key]
+        totals["unlisted"] += cores[0]["counted"]
+        for entry in cores[0]["counts"]:
+            counts[entry["pc"]] += entry["count"]
+            totals["unlisted"] -= entry["count"]
+    return Sampled(counts, totals["samples"], totals["none"], totals["uncounted"], totals["unlisted"],
+                   totals["failed"], micros / 1e6)
+
+
+def sampled_line(got: Sampled, outside: int) -> str:
+    """profile's first line: how many samples stand in the ranking, at which rate, and what does not."""
+    total = sum(got.counts.values())
+    rate = f" ({total / got.seconds:,.0f}/s)" if got.seconds else ""
+    return (f"{total} samples over {got.seconds:g} s{rate}"
+            + (f", {got.none} without a PC (0xFFFFFFFF)" if got.none else "")
+            + (f", {got.uncounted} the probe or the printer had no room to count" if got.uncounted else "")
+            + (f", {got.unlisted} at addresses the printer's answer left out" if got.unlisted else "")
+            + (f", {got.failed} reads the target did not answer" if got.failed else "")
+            + (f", {outside} outside the ELF's code" if outside else ""))
 
 
 def short_function_names(names: set[str]) -> dict[str, str]:
@@ -100,9 +154,15 @@ def unique_suffixes(paths: list[str]) -> dict[str, str]:
     return out
 
 
-def rank_samples(counts: dict[int, int], frames: dict[int, list[dict]], top: int) -> dict[str, list[tuple[float, str]]]:
+OUTSIDE = "(outside the ELF's code)"
+
+
+def rank_samples(counts: dict[int, int], frames: dict[int, list[dict]], top: int,
+                 is_code: typing.Callable[[int], bool] = lambda _: True) -> dict[str, list[tuple[float, str]]]:
     """Samples per address + inline stacks (innermost first, llvm-symbolizer JSON) -> the top
-    (percent, name) by self time, inclusive time and source line."""
+    (percent, name) by self time, inclusive time and source line. An address outside the ELF's code (@p is_code: the
+    boot ROM, a parked core) ranks as OUTSIDE everywhere: llvm-symbolizer gives it the line of whatever debug info
+    covers that address, a compiler-rt file at the boot ROM's."""
     total = sum(counts.values()) or 1
     short: dict[str, str] = {}
 
@@ -114,6 +174,11 @@ def rank_samples(counts: dict[int, int], frames: dict[int, list[dict]], top: int
     own, inclusive, lines = collections.Counter(
     ), collections.Counter(), collections.Counter()
     for address, n in counts.items():
+        if not is_code(address):
+            own[OUTSIDE] += n
+            lines[(OUTSIDE, None)] += n
+            inclusive[OUTSIDE] += n
+            continue
         stack = frames.get(address) or [
             {"FunctionName": "??", "FileName": "", "Line": 0}]
         own[strip(stack[0]["FunctionName"])] += n
@@ -123,9 +188,10 @@ def rank_samples(counts: dict[int, int], frames: dict[int, list[dict]], top: int
 
     def pct(c): return [(100 * n / total, k) for k, n in c.most_common(top)]
     top_lines = pct(lines)
-    short = unique_suffixes([f for _, (f, _) in top_lines])
+    short = unique_suffixes(
+        [f for _, (f, line) in top_lines if line is not None])
     return {"self": pct(own), "inclusive": pct(inclusive),
-            "line": [(p, f"{short[f]}:{line}") for p, (f, line) in top_lines]}
+            "line": [(p, f if line is None else f"{short[f]}:{line}") for p, (f, line) in top_lines]}
 
 
 def symbol_at(table: list[tuple[int, int, list[str]]], address: int) -> tuple[int, list[str]] | None:

@@ -1,6 +1,7 @@
 #pragma once
 #include "kvasir/Atomic/Sync.hpp"
 #include "kvasir/Util/ImplicitLifetime.hpp"
+#include "kvasir/Util/attributes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -139,6 +140,7 @@ namespace Kvasir { namespace Atomic {
         }
 
     public:
+        [[KVASIR_WARM_FUNC]]
         void push(TDataType in) {
             auto const tail     = tail_.load(loadMemoryOrder);
             auto const head     = head_.load(loadMemoryOrder);
@@ -191,6 +193,7 @@ namespace Kvasir { namespace Atomic {
             for(auto i = head; i != tail; i = next(i)) { f(data_[i]); }
         }
 
+        [[KVASIR_WARM_FUNC]]
         bool popInto(TDataType& out) {
             auto const tail = tail_.load(loadMemoryOrder);
             auto const head = head_.load(loadMemoryOrder);
@@ -230,6 +233,7 @@ namespace Kvasir { namespace Atomic {
             return true;
         }
 
+        [[KVASIR_WARM_FUNC]]
         void pop() {
             auto const tail = tail_.load(loadMemoryOrder);
             auto const head = head_.load(loadMemoryOrder);
@@ -241,7 +245,7 @@ namespace Kvasir { namespace Atomic {
         // The oldest element. Precondition: !empty(). On an empty queue it calls the overflow policy
         // and, if that returns (OverflowPolicyIgnore, a counting policy), hands out a stale slot -
         // check empty() first, or use peek().
-        [[nodiscard]] TDataType const& front() const {
+        [[KVASIR_WARM_FUNC]] [[nodiscard]] TDataType const& front() const {
             auto const head = head_.load(loadMemoryOrder);
             if(head == tail_.load(loadMemoryOrder)) { TOverflowPolicy{}(); }
             TSync::acquire();

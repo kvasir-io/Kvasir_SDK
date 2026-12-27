@@ -11,6 +11,7 @@
 #include "kvasir/Runtime/AnnouncedReset.hpp"
 #include "kvasir/Runtime/Panic.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <string_view>
 
@@ -32,16 +33,18 @@ namespace OnStarvation {
         static constexpr bool keepFeeding = false;
 
         static void operator()([[maybe_unused]] Starved const& s) {
+            // in every image, one without a log too: no panic dispatch follows that would switch the outputs off
+            // fatal end: the watchdog, no longer fed, resets the chip
+            ::Kvasir::Panic::beginFatal();
 #ifdef USE_UC_LOG
-            ::Kvasir::Panic::
-              beginFatal();   // fatal end: the watchdog, no longer fed, resets the chip
             UC_LOG_C("health: check '{}' silent {} ms (allowed {} ms): watchdog reset follows",
                      s.name,
                      s.silentMs,
                      s.allowedMs);
 #endif
             // a printer must stay off the chip through the reset that comes (AnnouncedReset.hpp)
-            (void)AnnouncedReset::announce(s.timeoutMs + 1'000);
+            (void)AnnouncedReset::announce(std::chrono::milliseconds{s.timeoutMs}
+                                           + std::chrono::seconds{1});
         }
     };
 
@@ -77,8 +80,8 @@ namespace OnStarvation {
 
     // The application's function, `void fn(Starved const&)`, in the supervisor's context (thread mode, or the
     // interrupt that services it), instead of StopFeeding's line. KeepFeeding false (the default): the watchdog resets
-    // afterwards as under StopFeeding - fn announces it to a printer if it wants one off the chip
-    // (AnnouncedReset::announce(s.timeoutMs + 1'000), as StopFeeding does); true: a fresh window, as Log.
+    // afterwards as under StopFeeding - fn announces it to a printer if it wants one off the chip, as StopFeeding does
+    // (AnnouncedReset::announce(), the watchdog's timeout and a second); true: a fresh window, as Log.
     template<auto Fn, bool KeepFeeding = false>
     struct Call {
         static constexpr bool keepFeeding = KeepFeeding;

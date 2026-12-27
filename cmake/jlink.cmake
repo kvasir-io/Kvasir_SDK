@@ -2,16 +2,51 @@
 # the tree's reset and connect targets, as J-Link Commander scripts. The printer's targets (log_<target>) are uc_log's
 # (target_add_uc_log_rtt_jlink).
 
-# OFF: no JLinkExe targets (a tree on a machine without JLinkExe); the printer's targets stay
-set(KVASIR_ENABLE_JLINK
-    true
-    CACHE BOOL "Enable the JLinkExe flash, reset and connect targets")
+# flash_<target>, reset and connect on a machine without JLinkExe: they fail and say what to do instead. The rest of the
+# tree, the images and the printer, needs no J-Link. mpu: the chip's device name; a Kvasir debug probe takes an RP2350
+# only (uc_log's targetOf(), probe/ProbeTransport.hpp). uf2_family: the chip's; it has .uf2 files, which go onto a board
+# without a probe.
+function(_flash_jlink_absent target mpu uf2_family)
+    set(_text
+        "SEGGER's J-Link software (JLinkExe) was not found when this tree was configured. To reach the board:\n"
+        "- on a J-Link: install the software (https://www.segger.com/downloads/jlink/), then configure again: "
+        "cmake ${CMAKE_BINARY_DIR}\n")
+    if(mpu MATCHES "^RP2350")
+        list(APPEND _text "- on a Kvasir debug probe: cmake -DKVASIR_DEBUG_PROBE=usb ${CMAKE_BINARY_DIR} "
+             "(or where the probe is: net, host:<address>)\n")
+    endif()
+    if(uf2_family)
+        list(APPEND _text "- without a probe: start the board in its USB boot loader (an RP chip: BOOTSEL held) and "
+             "copy ${CMAKE_CURRENT_BINARY_DIR}/<target>_flash.uf2 onto the drive it shows (no log then)\n")
+    endif()
+    list(JOIN _text "" _text)
+    set(_file ${CMAKE_CURRENT_BINARY_DIR}/no_jlinkexe.txt)
+    file(WRITE ${_file} "${_text}")
+    set(_say ${CMAKE_COMMAND} -E cat ${_file})
+    set(_fail ${CMAKE_COMMAND} -E false)
+    add_custom_target(
+        flash_${target}
+        COMMAND ${_say}
+        COMMAND ${_fail}
+        DEPENDS ${target}
+        VERBATIM)
+    if(NOT TARGET reset)
+        message(STATUS "Kvasir: JLinkExe not found - flash_<target>, reset and connect only say what to do instead")
+        add_custom_target(
+            reset
+            COMMAND ${_say}
+            COMMAND ${_fail}
+            VERBATIM)
+        add_custom_target(
+            connect
+            COMMAND ${_say}
+            COMMAND ${_fail}
+            VERBATIM)
+    endif()
+endfunction()
 
 function(target_add_flash_jlink target)
-    if(NOT KVASIR_ENABLE_JLINK)
-        return()
-    endif()
-    cmake_parse_arguments(PARSE_ARGV 1 PARSED_ARGS "RAM_ONLY" "TARGET_MPU;SWD_SPEED;JLINK_IP;JLINK_PROBE"
+    cmake_parse_arguments(PARSE_ARGV 1 PARSED_ARGS "RAM_ONLY" "TARGET_MPU;SWD_SPEED;JLINK_IP;JLINK_PROBE;UF2_FAMILY"
                           "CONNECT_COMMANDS")
 
     if(PARSED_ARGS_UNPARSED_ARGUMENTS)
@@ -20,6 +55,15 @@ function(target_add_flash_jlink target)
 
     if(NOT PARSED_ARGS_TARGET_MPU)
         message(FATAL_ERROR "needs TARGET_MPU")
+    endif()
+
+    find_program(jlinkexe JLinkExe)
+
+    mark_as_advanced(FORCE jlinkexe)
+
+    if(NOT jlinkexe)
+        _flash_jlink_absent(${target} ${PARSED_ARGS_TARGET_MPU} "${PARSED_ARGS_UF2_FAMILY}")
+        return()
     endif()
 
     # empty: uc_log's default (UC_LOG_SWD_DEFAULT_KHZ, uc_log/CMakeLists.txt), the printer's speed too. A probe whose
@@ -59,10 +103,6 @@ function(target_add_flash_jlink target)
         string(APPEND jlink_connect_command "${jlink_connect_extra}\n")
     endif()
     string(APPEND jlink_connect_command "r\nh\n")
-
-    find_program(jlinkexe JLinkExe REQUIRED)
-
-    mark_as_advanced(FORCE jlinkexe)
 
     if(PARSED_ARGS_RAM_ONLY)
         # No reset runs before the image, so clear every NVIC enable and pending bit: an interrupt the previous code

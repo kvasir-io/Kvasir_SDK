@@ -1,12 +1,15 @@
 // Kvasir::Atomic::BipBuffer (Atomic/BipBuffer.hpp) against a model: random steps of writeReserve / writeReserveMax /
-// writeCommit / write / readReserve / readCommit, and every sequence of 4-5 operations on sizes 2..5. After each
-// step the read-out order and size() equal a std::deque; a write reservation never touches a slot holding unread
-// data; once the run before a wrap is read, the space at the end is free at once (eager wrap). Index types: uint8 at
-// 254, uint16 at 255 (the Size + 1 rule). Plus a two-thread run of length-prefixed frames.
+// writeCommit / write / readReserve / readCommit, and every sequence of 4-5 operations on sizes 2..5, commits without
+// a reservation of their own among them. After each step the read-out order and size() equal a std::deque; a write
+// reservation never touches a slot holding unread data; once the run before a wrap is read, the space at the end is
+// free at once (eager wrap). Index types: uint8 at 254, uint16 at 255 (the Size + 1 rule). Plus a two-thread run of
+// length-prefixed frames.
 #include "kvasir/Atomic/BipBuffer.hpp"
 #include "test_harness.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <random>
@@ -32,11 +35,11 @@ struct Harness {
     std::deque<std::uint32_t>                        model{};
     std::deque<std::uint32_t const*>                 slots{};   // where each unread element sits
     std::uint32_t                                    next{1};
-    std::span<std::uint32_t>                         wres{};
-    std::span<std::uint32_t const>                   rres{};
-    std::uint32_t const* base{buf.writeReserveMax().data()};   // the storage
-    bool                 ok{true};
-    std::uint32_t        reads{};
+    std::span<std::uint32_t>       wres{buf.writeReserveMax()};   // the open reservation
+    std::span<std::uint32_t const> rres{};
+    std::uint32_t const*           base{wres.data()};   // the storage
+    bool                           ok{true};
+    std::uint32_t                  reads{};
 
     void fail() { ok = false; }
 
@@ -61,9 +64,9 @@ struct Harness {
         checkReserve(wres);
     }
 
+    // k is handed on as it is: more than the reservation, or without one (used up, or refused), the buffer clamps it
     void commit(std::size_t k) {
-        k = std::min(k, wres.size());
-        for(std::size_t i = 0; i != k; ++i) {
+        for(std::size_t i = 0; i != std::min(k, wres.size()); ++i) {
             wres[i] = next;
             slots.push_back(&wres[i]);
             model.push_back(next++);
@@ -73,7 +76,7 @@ struct Harness {
     }
 
     void write(std::size_t n) {
-        wres = {};   // write() takes a reservation of its own: the open one is gone
+        if(n != 0) { wres = {}; }   // write() takes reservations of its own: the open one is gone
         std::vector<std::uint32_t> in(n);
         for(auto& v : in) { v = next++; }
         bool const wasEmpty = buf.empty();
@@ -139,14 +142,16 @@ bool randomRun(std::uint32_t seed,
 // every sequence of `depth` operations, each with every length
 template<std::size_t Size>
 bool exhaustive(int depth) {
-    constexpr int    ops = 4;   // reserve(n)+commit(all), reserveMax+commit(n), read(n), write(n)
-    int const        choices = ops * static_cast<int>(Size + 2);
+    constexpr int ops = 4;   // reserve(n)+commit(all), reserveMax+commit(n), read(n), write(n)
+    int const     stray
+      = ops * static_cast<int>(Size + 2);   // and a commit without a reservation of its own
+    int const        choices = stray + 1;
     std::vector<int> seq(static_cast<std::size_t>(depth), 0);
     while(true) {
         Harness<Size> h{};
         for(int const c : seq) {
             auto const n = static_cast<std::size_t>(c / ops);
-            switch(c % ops) {
+            switch(c == stray ? ops : c % ops) {
             case 0:
                 h.reserve(n);
                 h.commit(n);
@@ -156,7 +161,8 @@ bool exhaustive(int depth) {
                 h.commit(n);
                 break;
             case 2:  h.read(n); break;
-            default: h.write(n); break;
+            case 3:  h.write(n); break;
+            default: h.commit(Size); break;
             }
             h.checkSize();
             if(!h.ok) { return false; }
@@ -223,6 +229,60 @@ int main() {
         b.readCommit(4);
         CHECK(b.write(std::span{in}.subspan(6)) == 4);   // [6, 8) then [0, 2): two runs
         CHECK(b.size() == 6);
+    }
+
+    test("a commit without an open reservation publishes nothing and takes nothing back");
+    {
+        A::BipBuffer<std::uint8_t, 8> b{};
+        std::uint8_t const            in[6]{1, 2, 3, 4, 5, 6};
+        auto const                    whole = [&b](std::uint8_t first, std::size_t n) {
+            auto const r  = b.readReserve();
+            bool       ok = r.size() == n;
+            for(std::size_t i = 0; ok && i != n; ++i) { ok = r[i] == first + i; }
+            return ok;
+        };
+        // twice
+        std::ranges::copy(in, b.writeReserve(6).begin());
+        b.writeCommit(6);
+        b.writeCommit(3);
+        CHECK(b.size() == 6 && whole(1, 6));
+        // twice, the reader already past the start: its run is what is left, not a wrap
+        b.readCommit(4);
+        b.writeCommit(3);
+        CHECK(b.size() == 2 && whole(5, 2));
+        b.readCommit(2);
+        CHECK(b.empty() && b.readReserve().empty());
+    }
+    {
+        // after a reserve that found no room: the reservation before it is replaced, not published
+        A::BipBuffer<std::uint8_t, 8> b{};
+        CHECK(b.writeReserve(6).size() == 6);
+        CHECK(b.writeReserve(9).empty());
+        b.writeCommit(6);
+        CHECK(b.empty() && b.readReserve().empty());
+        CHECK(b.writeReserveMax().size() == 8);
+        b.writeCommit(8);
+        CHECK(b.writeReserveMax().empty());
+        b.writeCommit(1);
+        CHECK(b.size() == 8 && b.readReserve().size() == 8);
+    }
+    {
+        // write() between a reserve and its commit: what it stored stays
+        A::BipBuffer<std::uint8_t, 8> b{};
+        std::uint8_t const            in[4]{1, 2, 3, 4};
+        CHECK(b.writeReserve(6).size() == 6);
+        CHECK(b.write(in) == 4);
+        b.writeCommit(6);
+        auto const r = b.readReserve();
+        CHECK(b.size() == 4 && r.size() == 4 && r[0] == 1 && r[3] == 4);
+    }
+    {
+        // a commit of nothing gives the reservation up
+        A::BipBuffer<std::uint8_t, 8> b{};
+        CHECK(b.writeReserve(6).size() == 6);
+        b.writeCommit(0);
+        b.writeCommit(6);
+        CHECK(b.empty());
     }
 
     test("random model runs: 400 000 steps over several sizes");

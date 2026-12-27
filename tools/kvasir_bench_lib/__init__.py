@@ -1,7 +1,7 @@
 """kvasir_bench's layers (the entry and its reference text: tools/kvasir_bench.py). Bottom up: trees (a build tree),
-printer (the printer process and its control socket, the guards), image (the tree's ELF, each tool run once), records
-(the .noInit records and rings a firmware leaves), gdb_stub, profiling, coverage_data, svd, session (one command's
-world, the chip plugins' Bench), commands, cli (the registry and main)."""
+owners (whose a printer or a claimed probe is), printer (the printer process and its control socket, the guards), image
+(the tree's ELF, each tool run once), records (the .noInit records and rings a firmware leaves), gdb_stub, profiling,
+coverage_data, svd, session (one command's world, the chip plugins' Bench), commands, cli (the registry and main)."""
 import sys
 import typing
 from pathlib import Path

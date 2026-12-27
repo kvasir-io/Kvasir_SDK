@@ -24,8 +24,9 @@ class FeedKey {
 };
 
 /// The passkey of the one other feed (Health/WatchdogFront.hpp's feed(AnnouncedResetKey)): only
-/// AnnouncedReset::announce() makes one, while it waits for the log printer right before the reset it announces
-/// (Runtime/AnnouncedReset.hpp) - so a gated watchdog stays fed by its supervisor alone everywhere else.
+/// AnnouncedReset's two bounded waits for the log printer make one (Runtime/AnnouncedReset.hpp: announce(), right
+/// before the reset it announces, and waitForPrinter()) - so a gated watchdog stays fed by its supervisor alone
+/// everywhere else.
 class AnnouncedResetKey {
     constexpr AnnouncedResetKey() = default;
 

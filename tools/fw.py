@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""The firmware justfiles' shared logic: the build-tree guard, the build-all filter, the stale-tree scan and the
-compiler/library mapping.
+"""The firmware justfiles' shared logic: the build-tree guard, the build-all filter, the stale-tree scan, the
+compiler/library mapping and a tree's debug probe.
 
     fw.py guard       --tree DIR --source SRC [--expect VAR=PATH]...
     fw.py build-all   --tree DIR --ok MESSAGE [--] [TARGET...]
     fw.py stale-trees ROOT
     fw.py config      --compiler clang|gcc --libs llvm|newlib suffix|cmake-flags
+    fw.py debug-probe --tree DIR [--want WHERE] [--report] [--variable NAME] [--board TEXT]
+    fw.py debug-probe --tree DIR --first [--want WHERE] [--before WHERE] [--board TEXT]
+    fw.py jlink       --tree DIR [--want NAME]
 
 guard: wipes DIR when its CMakeCache.txt no longer fits the checkout - the source directory moved, a recorded
 dependency checkout (any `*_ROOT` cache entry but CMAKE_ROOT) is gone, an `--expect`ed entry has another value,
@@ -31,6 +34,27 @@ compiler's own libraries (clang + llvm, gcc + newlib) and "_newlib" / "_llvm" fo
 gcc: build, build_newlib, build_gcc, build_gcc_llvm. cmake-flags are -DCOMPILE_TARGET=arm_gcc (gcc only) and the
 -DCPPLIB/-DCLIB pair. Another compiler or library is an error naming the value (exit 1, nothing on stdout); both
 are checked for either output.
+
+debug-probe: which probe a tree's board is on is written in one place, its CMake cache (KVASIR_DEBUG_PROBE: empty =
+a J-Link, else a Kvasir debug probe - usb, usb:<serial, 8 hex digits>, net, net:<name or serial>,
+host:<address>[:<port>]). A justfile's `debug_probe` variable is empty unless given, so it cannot be the record; this
+keeps the two from disagreeing unnoticed. WHERE is one of the forms, or `jlink` (back on the J-Link); an empty
+--want asks for nothing.
+  On a tree that exists: a --want that differs from the cache is applied (`cmake -D<NAME>=<value> DIR`, nothing
+wiped) and said - "==> DIR: on the Kvasir probe usb (was: its J-Link)"; equal, or not given, nothing happens.
+--report says where the tree is in any case. --variable: another cache entry than KVASIR_DEBUG_PROBE - a tree
+with images for two boards names the probe per board, and --board is that board in the messages ("==> DIR: the
+radio board on the Kvasir probe usb ..."). A value of no form is refused before cmake runs (exit 1): a bad one would
+stay in the cache and fail every later configure.
+  --first, before the first configure of DIR: prints the value to configure with, nothing for the J-Link - --want,
+else --before: what the tree's cache said before it was wiped (a justfile reads it before `clean` runs), so a
+`reconfigure` leaves the tree on its probe, and says so on stderr.
+
+jlink: what a hardware recipe (flash, reset, log, cycle) asks before it touches a board - which J-Link? The tree's
+cache is the record (JLINK_PROBE: a nickname or a serial number); a --want that differs is applied and said, as for
+debug-probe. No name in either, no JLINK_IP and no KVASIR_DEBUG_PROBE: refused (exit 1), nothing run - JLinkExe
+without a name takes the only J-Link plugged in, whatever board it is on. A --want for a tree on a Kvasir debug probe
+is refused too: the image would go to the board on that probe.
 
 Standard library only; run it with `python3 -B` (no __pycache__ next to the tools).
 """
@@ -275,6 +299,99 @@ def cmd_config(args):
     return 0
 
 
+DEBUG_PROBE_FORMS = "usb, usb:<serial, 8 hex digits>, net, net:<name or serial>, host:<address>[:<port>], or jlink"
+DEBUG_PROBE = re.compile(r"usb(:[0-9A-Fa-f]{8})?|net(:.+)?|host:[^ ]+")
+
+
+def debug_probe_value(where):
+    """The cache value of a WHERE: '' for jlink (the J-Link); ValueError for what is none of the forms."""
+    if where == "jlink":
+        return ""
+    if not DEBUG_PROBE.fullmatch(where):
+        raise ValueError(
+            f"'{where}' names no Kvasir debug probe; it is one of: {DEBUG_PROBE_FORMS}")
+    return where
+
+
+def debug_probe_text(value):
+    return f"on the Kvasir probe {value}" if value else "on its J-Link"
+
+
+def debug_probe_line(args, value, was=None):
+    """'<tree>: [<board> ]on the Kvasir probe usb[ (was: its J-Link)]'."""
+    board = f"{args.board} " if args.board else ""
+    before = f" (was: {debug_probe_text(was)[3:]})" if was is not None else ""
+    return f"{args.tree}: {board}{debug_probe_text(value)}{before}"
+
+
+def cmd_debug_probe(args):
+    try:
+        want = debug_probe_value(args.want) if args.want else None
+        # what the wiped tree said counts only where nothing is asked for: a wish also replaces a value of no form
+        before = debug_probe_value(
+            args.before) if args.first and want is None and args.before else ""
+    except ValueError as e:
+        sys.stderr.write(f"fw.py debug-probe: {e}\n")
+        return 1
+    if args.first:
+        if before:
+            sys.stderr.write(
+                f"==> {debug_probe_line(args, before)} as before (jlink: on its J-Link)\n")
+        sys.stdout.write(before if want is None else want)
+        return 0
+    lines = read_cache(os.path.join(args.tree, "CMakeCache.txt"))
+    if lines is None:
+        sys.stderr.write(
+            f"fw.py debug-probe: {args.tree} is not configured (no CMakeCache.txt)\n")
+        return 1
+    have = typed_entry(lines, args.variable)
+    if want is not None and want != have:
+        done = subprocess.run(["cmake", f"-D{args.variable}={want}", args.tree], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace")
+        if done.returncode != 0:
+            sys.stdout.write(done.stdout)
+            sys.stderr.write(f"fw.py debug-probe: cmake -D{args.variable}={want} {args.tree} failed "
+                             f"({done.returncode}); the cache has the new value\n")
+            return 1
+        print(f"==> {debug_probe_line(args, want, have)}", flush=True)
+    elif args.report:
+        print(debug_probe_line(args, have), flush=True)
+    return 0
+
+
+def cmd_jlink(args):
+    lines = read_cache(os.path.join(args.tree, "CMakeCache.txt"))
+    if lines is None:
+        sys.stderr.write(
+            f"fw.py jlink: {args.tree} is not configured (no CMakeCache.txt)\n")
+        return 1
+    have = typed_entry(lines, "JLINK_PROBE")
+    debug_probe = typed_entry(lines, "KVASIR_DEBUG_PROBE")
+    if args.want and debug_probe:
+        sys.stderr.write(f"refused: the J-Link '{args.want}' is named, and {args.tree} is on the Kvasir probe "
+                         f"{debug_probe}: the image would go to the board on that probe. Leave the name out, or put "
+                         "the tree back on its J-Link first (KVASIR_DEBUG_PROBE empty)\n")
+        return 1
+    if args.want and args.want != have:
+        done = subprocess.run(["cmake", f"-DJLINK_PROBE={args.want}", args.tree], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace")
+        if done.returncode != 0:
+            sys.stdout.write(done.stdout)
+            sys.stderr.write(f"fw.py jlink: cmake -DJLINK_PROBE={args.want} {args.tree} failed "
+                             f"({done.returncode}); the cache has the new value\n")
+            return 1
+        was = f"'{have}'" if have else "none named"
+        print(
+            f"==> {args.tree}: on the J-Link '{args.want}' (was: {was})", flush=True)
+        return 0
+    if not (have or debug_probe or typed_entry(lines, "JLINK_IP")):
+        sys.stderr.write(f"refused: {args.tree} names no J-Link for its board, and JLinkExe would take the only one "
+                         "plugged in, whatever board it is on. Say which: just probe=<nickname or serial> ... - it "
+                         "stays the tree's\n")
+        return 1
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="fw.py", description=__doc__.split("\n\n")[0])
@@ -308,6 +425,30 @@ def main(argv=None):
     p.add_argument("--libs", required=True, help="llvm or newlib")
     p.add_argument("what", choices=("suffix", "cmake-flags"))
     p.set_defaults(func=cmd_config)
+
+    p = sub.add_parser(
+        "debug-probe", help="put a tree on a Kvasir debug probe or back on its J-Link; say where it is")
+    p.add_argument("--tree", required=True, help="the build tree")
+    p.add_argument("--want", default="", metavar="WHERE",
+                   help=f"{DEBUG_PROBE_FORMS}; empty: nothing is asked for")
+    p.add_argument("--variable", default="KVASIR_DEBUG_PROBE", metavar="NAME",
+                   help="the cache entry that names the probe (default KVASIR_DEBUG_PROBE)")
+    p.add_argument("--board", default="", metavar="TEXT",
+                   help="whose probe --variable is, for the messages")
+    p.add_argument("--report", action="store_true",
+                   help="say where the tree is, changed or not")
+    p.add_argument("--first", action="store_true",
+                   help="the tree is about to be configured: print the value for it (--want, else --before)")
+    p.add_argument("--before", default="", metavar="WHERE",
+                   help="with --first: what the tree's cache said before it was wiped")
+    p.set_defaults(func=cmd_debug_probe)
+
+    p = sub.add_parser(
+        "jlink", help="the J-Link a tree's hardware recipes use: apply a name, refuse without one")
+    p.add_argument("--tree", required=True, help="the build tree")
+    p.add_argument("--want", default="", metavar="NAME",
+                   help="the J-Link's nickname or serial number; empty: what the tree says")
+    p.set_defaults(func=cmd_jlink)
 
     args = parser.parse_args(argv)
     return args.func(args)

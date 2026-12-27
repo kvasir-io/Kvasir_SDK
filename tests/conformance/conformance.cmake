@@ -90,12 +90,7 @@ endfunction()
 # before project(). The write-only profile (D19: guard error, registers derived, mask on) is svd_convert()'s default,
 # and kvasir_conformance_project() requires that no svd_convert() of the tree weakened it (SVD_CONVERT_WEAKENED).
 macro(kvasir_conformance_begin)
-    # nothing is flashed or logged from here: no host build of the printer (and none of its dependencies fetched), and
-    # the reference executable's flash scripts name J-Link Commander without a J-Link installed (jlink.cmake finds it
-    # REQUIRED; a found one stays in the cache)
-    set(jlinkexe
-        JLinkExe
-        CACHE FILEPATH "J-Link Commander (never run by a conformance tree)")
+    # nothing is flashed or logged from here: no host build of the printer (and none of its dependencies fetched)
     set(UC_LOG_BUILD_PRINTER
         OFF
         CACHE BOOL "build the uc_log_printer host tool" FORCE)
