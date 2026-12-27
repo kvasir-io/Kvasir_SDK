@@ -3040,11 +3040,13 @@ class PrinterStop(unittest.TestCase):
 
     def test_one_that_ended_unwaited_for_is_gone(self):
         """In a container process 1 may wait for nobody: an ended printer keeps its /proc entry there."""
-        child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
         try:
             self.assertTrue(printer.runs(child.pid))
             child.stdin.close()
-            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)     # ended, and left as it is
+            # ended, and left as it is
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
             self.assertTrue(Path(f"/proc/{child.pid}").exists())
             self.assertFalse(printer.runs(child.pid))
             self.assertFalse(printer_row(child.pid, ["p"]).alive())
