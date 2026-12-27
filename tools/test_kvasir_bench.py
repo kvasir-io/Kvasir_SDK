@@ -2165,7 +2165,7 @@ class PrinterOwner(unittest.TestCase):
         self.assertIsNotNone(mine)
         self.assertTrue(owners.alive(mine))
         child = subprocess.Popen(
-            [sys.executable, "-c", "input()"], stdin=subprocess.PIPE, start_new_session=True)
+            [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE, start_new_session=True)
         try:
             theirs = owners.owner_of(child.pid)
             self.assertTrue(owners.same(theirs, mine))
@@ -3006,17 +3006,16 @@ class PrinterStop(unittest.TestCase):
             tree.log_dir = Path(b, "log")
             looks = {"n": 0}
 
-            def exists(path):
-                if not str(path).startswith("/proc/4242"):
-                    return os.path.exists(path)
+            def process(pid):
+                self.assertEqual(pid, 4242)
                 looks["n"] += 1
-                return gone_after is None or looks["n"] <= gone_after
+                return object() if gone_after is None or looks["n"] <= gone_after else None
             clock = iter(range(0, 1000))
             args = types.SimpleNamespace(
                 build=b, target="t", confirm=False, take_over=False)
             with unittest.mock.patch.object(printer, "printers", return_value=[printer_row(4242, ["p", "--disable_ui", "--log_dir", str(tree.log_dir)])]), \
                     unittest.mock.patch.object(os, "kill") as kill, \
-                    unittest.mock.patch.object(pathlib.Path, "exists", lambda self: exists(self)), \
+                    unittest.mock.patch.object(owners, "process", process), \
                     unittest.mock.patch.object(time, "sleep"), \
                     unittest.mock.patch.object(time, "monotonic", lambda: next(clock) * 0.05), \
                     contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
@@ -3038,6 +3037,20 @@ class PrinterStop(unittest.TestCase):
         code, text, _ = self.run_stop(gone_after=None)
         self.assertNotEqual(code, 0)
         self.assertIn("still exiting", text)
+
+    def test_one_that_ended_unwaited_for_is_gone(self):
+        """In a container process 1 may wait for nobody: an ended printer keeps its /proc entry there."""
+        child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        try:
+            self.assertTrue(printer.runs(child.pid))
+            child.stdin.close()
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)     # ended, and left as it is
+            self.assertTrue(Path(f"/proc/{child.pid}").exists())
+            self.assertFalse(printer.runs(child.pid))
+            self.assertFalse(printer_row(child.pid, ["p"]).alive())
+            self.assertTrue(printer.stop_pid(child.pid))
+        finally:
+            child.wait()
 
 
 class NoSecondPrinter(unittest.TestCase):

@@ -114,7 +114,7 @@ class Printer(typing.NamedTuple):
         return " ".join(self.argv)
 
     def alive(self) -> bool:
-        return Path(f"/proc/{self.pid}").exists()
+        return runs(self.pid)
 
 
 def printers() -> list[Printer]:
@@ -402,6 +402,12 @@ def usb_probe_shared(mine: str, theirs: str, on_usb: typing.Callable[[], list] |
     return len((on_usb or debug_probes_on_usb)()) <= 1
 
 
+def runs(pid: int) -> bool:
+    """Whether the process still runs. One that has ended and was not waited for keeps its /proc entry, for good where
+    process 1 waits for nobody (a container); its files and its probe are closed already."""
+    return owners.process(pid) is not None
+
+
 def stop_pid(pid: int) -> bool:
     """SIGINT, then up to 10 s for it to go; whether it went."""
     try:
@@ -409,9 +415,9 @@ def stop_pid(pid: int) -> bool:
     except ProcessLookupError:
         return True
     end = time.monotonic() + 10
-    while time.monotonic() < end and Path(f"/proc/{pid}").exists():
+    while time.monotonic() < end and runs(pid):
         time.sleep(0.05)
-    return not Path(f"/proc/{pid}").exists()
+    return not runs(pid)
 
 
 _started_here: list[int] = []
@@ -608,7 +614,7 @@ def need_printer(tree: Tree, what: str, acts: bool = False) -> Path:
     _started_here.append(pid)
     end = time.monotonic() + 15
     while (control := control_socket(tree)) is None:
-        if time.monotonic() > end or not Path(f"/proc/{pid}").exists():
+        if time.monotonic() > end or not runs(pid):
             die(f"the printer started for {what} has no control socket; "
                 f"{tree.log_dir / 'printer.out'}:\n" + (tree.log_dir / "printer.out").read_text()[-600:])
         time.sleep(0.1)
