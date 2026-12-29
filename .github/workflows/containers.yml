@@ -38,8 +38,7 @@ jobs:
         # act runs as 'nektos/act' and has no DockerHub secrets: a local run builds and pushes nothing (every job
         # below needs plan)
         if: >-
-            github.actor != 'nektos/act' &&
-            (github.event_name == 'workflow_dispatch' ||
+            github.actor != 'nektos/act' && (github.event_name == 'workflow_dispatch' ||
              (github.event.workflow_run.conclusion == 'success' &&
               github.event.workflow_run.head_branch == 'master' &&
               github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -157,6 +156,8 @@ jobs:
     # every chip image is built FROM kvasirio/kvasir: the one chip list is dispatch-chip-images.yml
     chip-images:
         needs: [kvasir]
+        # without an `if` a skipped build-env (its files unchanged) further up the chain skips this job too
+        if: ${{ !cancelled() && needs.kvasir.result == 'success' }}
         uses: ./.github/workflows/dispatch-chip-images.yml
         secrets:
             CROSS_REPO_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
