@@ -67,7 +67,7 @@ set(JLINK_PROBE
     ""
     CACHE
         STRING
-        "Which J-Link on USB: serial number or nickname (the USB line of the JLinkExe command files, uc_log_printer --probe). Empty takes the only one connected; with two connected the printer refuses to start and JLinkExe cannot connect. Not read when the board is on a Kvasir debug probe (KVASIR_DEBUG_PROBE)"
+        "Which J-Link on USB: serial number or nickname (JLinkExe's -USB, uc_log_printer --probe). Empty takes the only one connected; with two connected the printer refuses to start and JLinkExe cannot connect. Not read when the board is on a Kvasir debug probe (KVASIR_DEBUG_PROBE)"
 )
 
 # The board is on a Kvasir debug probe, not on a J-Link: log_<target>, flash_<target>, reset and connect go through it

@@ -76,28 +76,22 @@ function(target_add_flash_jlink target)
         set(PARSED_ARGS_SWD_SPEED ${UC_LOG_SWD_DEFAULT_KHZ})
     endif()
 
-    # Which J-Link on USB. The commander's USB command takes a serial number or a nickname (it resolves the nickname
-    # itself; quoted, or a nickname with a space is cut at the space and the connect fails - but a QUOTED serial number
-    # is taken for a nickname and fails, so a serial goes in bare); a bare USB with two probes on the bus fails to
-    # connect, and -USB on the command line clashes with the USB line in the script, so the name goes into the script.
-    # jlink_open, the start of every script: the probe line and `connect`. connect.jlink is only this - an attach that
-    # changes nothing on the target.
-    if(NOT PARSED_ARGS_JLINK_IP OR "${PARSED_ARGS_JLINK_IP}" STREQUAL "")
-        if(PARSED_ARGS_JLINK_PROBE MATCHES "^[0-9]+$")
-            set(jlink_open "USB ${PARSED_ARGS_JLINK_PROBE}\nconnect\n")
-        elseif(PARSED_ARGS_JLINK_PROBE AND NOT PARSED_ARGS_JLINK_PROBE STREQUAL "")
-            set(jlink_open "USB \"${PARSED_ARGS_JLINK_PROBE}\"\nconnect\n")
-        else()
-            set(jlink_open "USB\nconnect\n")
-        endif()
+    # Which J-Link: on the command line, not as a USB or IP line in the script. JLinkExe connects to a J-Link as it
+    # starts: without a name it asks in a window which one when there are several, and a USB or IP line behind that
+    # drops the device again ("All cores removed ... devices need to be re-selected") - `connect` then asks for one, and
+    # the script is over with exit code 0. -USB takes a serial number or a nickname. No name: the only J-Link there is.
+    if(NOT "${PARSED_ARGS_JLINK_IP}" STREQUAL "")
+        set(jlink_probe -IP ${PARSED_ARGS_JLINK_IP})
+    elseif(NOT "${PARSED_ARGS_JLINK_PROBE}" STREQUAL "")
+        set(jlink_probe -USB "${PARSED_ARGS_JLINK_PROBE}")
     else()
-        set(jlink_open "IP ${PARSED_ARGS_JLINK_IP}\nconnect\n")
+        set(jlink_probe)
     endif()
 
     # jlink_connect_command, before a reset or a download: the chip package's kvasir_chip(JLINK_CONNECT_COMMANDS) right
     # after `connect` (they make the chip safe to reset or write, e.g. a second core sent back to its boot ROM), then
     # reset and halt
-    set(jlink_connect_command "${jlink_open}")
+    set(jlink_connect_command "connect\n")
     if(PARSED_ARGS_CONNECT_COMMANDS)
         list(JOIN PARSED_ARGS_CONNECT_COMMANDS "\n" jlink_connect_extra)
         string(APPEND jlink_connect_command "${jlink_connect_extra}\n")
@@ -142,8 +136,7 @@ function(target_add_flash_jlink target)
             BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${target}_flash.jlink
             VERBATIM)
         # a POST_BUILD command has no dependencies of its own: relink when the script or the template changes - the
-        # template carries the probe and the connect commands (file(CONFIGURE) rewrites it only when they change), and a
-        # stale filled-in script would flash through the probe the tree had before
+        # template carries the connect commands (file(CONFIGURE) rewrites it only when they change)
         set_property(
             TARGET ${target}
             APPEND
@@ -169,22 +162,16 @@ function(target_add_flash_jlink target)
         APPEND
         PROPERTY ADDITIONAL_CLEAN_FILES ${CMAKE_CURRENT_BINARY_DIR}/${target}_flash.jlink)
 
-    set(jlink_args
-        -If
-        SWD
-        -Device
-        ${PARSED_ARGS_TARGET_MPU}
-        -Speed
-        ${PARSED_ARGS_SWD_SPEED}
-        -ExitOnError
-        1
-        -NoGui
-        1)
+    # jlink_run.py: JLinkExe's exit code is 0 for a script that stopped half way, too
+    set(jlink_command
+        ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tools/jlink_run.py ${jlinkexe} ${jlink_probe} -If
+        SWD -Device ${PARSED_ARGS_TARGET_MPU} -Speed ${PARSED_ARGS_SWD_SPEED} -ExitOnError 1 -NoGui 1)
 
     add_custom_target(
         flash_${target}
-        COMMAND ${jlinkexe} ${jlink_args} -CommandFile ${target}_flash.jlink
-        DEPENDS ${target})
+        COMMAND ${jlink_command} -CommandFile ${target}_flash.jlink
+        DEPENDS ${target}
+        VERBATIM)
 
     # the tree's `reset` and `connect` targets, through the probe of the first image that configures them
     if(NOT TARGET reset)
@@ -199,22 +186,25 @@ function(target_add_flash_jlink target)
 
         add_custom_target(
             reset
-            COMMAND ${jlinkexe} ${jlink_args} -CommandFile reset.jlink
-            DEPENDS reset.jlink)
+            COMMAND ${jlink_command} -CommandFile reset.jlink
+            DEPENDS reset.jlink
+            VERBATIM)
 
+        # an attach that changes nothing on the target
         file(
             CONFIGURE
             OUTPUT
             connect.jlink
             CONTENT
-            "${jlink_open}"
+            "connect\nq"
             NEWLINE_STYLE
             UNIX)
 
         add_custom_target(
             connect
-            COMMAND ${jlinkexe} ${jlink_args} -CommandFile connect.jlink
-            DEPENDS connect.jlink)
+            COMMAND ${jlink_command} -CommandFile connect.jlink
+            DEPENDS connect.jlink
+            VERBATIM)
 
         set_property(
             TARGET ${target}

@@ -731,8 +731,8 @@ kvasir_add_python_test(kvasir_test_check_reset_entry ${CMAKE_CURRENT_LIST_DIR}/r
 # cmake/tools/stack_bound.py (the post-link static stack bound): the graph rules, recorded objdump lines, and crafted
 # images linked here with clang/lld (.stack_sizes) and gcc (-fcallgraph-info=su); a missing toolchain is a skip
 kvasir_add_python_test(kvasir_test_stack_bound ${CMAKE_CURRENT_LIST_DIR}/stack_bound/test_stack_bound.py LABELS tool)
-# cmake/jlink.cmake's J-Link Commander scripts: downloads and resets pinned byte for byte, connect.jlink attach only
-# (configure only, no JLinkExe)
+# cmake/jlink.cmake's J-Link Commander scripts: downloads and resets pinned byte for byte, connect.jlink attach only (no
+# JLinkExe: a program of the test's own in its place)
 kvasir_add_python_test(kvasir_test_jlink_scripts ${CMAKE_CURRENT_LIST_DIR}/jlink_scripts/test_jlink_scripts.py LABELS
                        tool)
 # cmake/probe.cmake, a tree whose board is on a Kvasir debug probe (KVASIR_DEBUG_PROBE): what each form means to the
