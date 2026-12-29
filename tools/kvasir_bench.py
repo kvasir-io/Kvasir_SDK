@@ -146,9 +146,9 @@ COMMANDS
                                               For one probe: a name that may mean several is not
                                               taken. A session that names the probe another way
                                               (USB or network) is refused where the serial number
-                                              - the name's, or what a printer without a window
-                                              that sits on the probe answers - says that it is
-                                              the same one, else only told
+                                              - the name's, or what a printer that sits on the
+                                              probe answers - says that it is the same one, else
+                                              only told
   release  B T                                ends this session's claim
 
 Every command with B T takes the probe and the printer as options; the environment has no say.

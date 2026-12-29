@@ -106,7 +106,7 @@ def flash(s: Session, args) -> None:
     s.mark()
     t0 = time.time()
     try:
-        request(control, req_flash(), timeout=150)
+        request(control, req_flash(tree.changes), timeout=150)
     except ControlError as e:
         die(f"flash through the printer: {e}")
     print(
@@ -190,7 +190,7 @@ def reset(s: Session, args) -> None:
     printer.need_ram_image_printer(tree, control, "reset")
     s.mark()
     try:
-        request(control, req_reset(line=args.line), timeout=40)
+        request(control, req_reset(line=args.line, changes=tree.changes), timeout=40)
     except ControlError as e:
         die(f"reset through the printer: {e}")
     print(
@@ -238,7 +238,7 @@ def claim(s: Session, args) -> None:
     print(f"{where.text} claimed by {made.text}")
     if where.backend == "probe":
         note("a Kvasir probe has a name on USB and others on the network: a session that names it another way is refused "
-             "where its serial number is known - from the name, or from a printer without a window that sits on the "
+             "where its serial number is known - from the name, or from a printer that sits on the "
              "probe - and else only told of this claim")
 
 
@@ -646,7 +646,7 @@ def status(_s, args) -> None:
 def kvasir_status(running: list[printer.Printer], tool: Path | None,
                   on_usb: typing.Callable[[], list] | None = None) -> None:
     """The Kvasir debug probes: the ones on USB (sysfs), the ones a search finds (the named tree's uc_log_probe_tool,
-    when it is built), and under each the printers whose argv says they sit on it, one its probe refuses for its
+    when it is built), and under each the printers that sit on it, one its probe refuses for its
     protocol with what to do. Nothing when there is none and no printer on one."""
     def printed(p: printer.Printer, same_protocol: bool | None) -> None:
         printer.print_printer(p)

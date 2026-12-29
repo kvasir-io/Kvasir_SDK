@@ -150,6 +150,9 @@ class Tree:
         self._said: set[str] = set()
         # what the printers answered printer.told_serial, by their process id
         self.serials: dict[int, str] = {}
+        # the connection of the target's printer a command that changes the board looked at (printer.check_serving):
+        # its flash and reset are for that one alone. None: a printer nobody connects elsewhere
+        self.changes: int | None = None
         # source paths are shown relative to the directory that holds the firmware's checkout,
         # where its sibling libraries usually sit too; a path elsewhere stays whole
         source = self._cached("CMAKE_HOME_DIRECTORY")

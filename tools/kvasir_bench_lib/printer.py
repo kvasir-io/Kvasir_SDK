@@ -15,7 +15,7 @@ from pathlib import Path
 from uc_log_client import (READ_BYTES, Connection, ControlError, alive, control_socket_path,  # noqa: E402
                            message_line, read_bytes, req_messages, req_read, req_status, request,
                            status_text)
-from uc_log_printer_probe import OTHER, SAME, UNKNOWN, Where, compare  # noqa: E402
+from uc_log_printer_probe import OTHER, SAME, UNKNOWN, Now, Where, compare, where, where_now  # noqa: E402
 
 from . import die, note, owners, refuse
 from .trees import Tree, hex_build_id
@@ -73,36 +73,39 @@ class Printer(typing.NamedTuple):
 
     @property
     def host(self) -> str:
-        return self.value("--host") or ""
+        return self.where.host
 
     @property
     def backend(self) -> str:
         """"probe": it sits on a Kvasir debug probe; "jlink": on a J-Link."""
-        return "probe" if self.value("--backend") == "probe" else "jlink"
+        return self.where.backend
 
     @property
     def usb_probe(self) -> str:
         """A Kvasir probe on USB: "any" or its serial number; "" for one on the network, and for a J-Link."""
-        return (self.value("--usb_probe") or "") if self.backend == "probe" else ""
+        return self.where.usb_probe
 
     @property
     def probe(self) -> str:
         """Which probe it sits on. A J-Link: `ip:<host>`, a probe's nickname or serial, or whichever one
         USB probe there is. A Kvasir probe: `kvasir usb`, `kvasir usb:<serial>`, `kvasir host:<address>`,
         `kvasir net:<name>`, or `kvasir net` - the one a search finds."""
-        if self.backend == "probe":
-            if self.usb_probe:
-                return "kvasir usb" if self.usb_probe == "any" else f"kvasir usb:{self.usb_probe.upper()}"
-            if self.host:
-                return f"kvasir host:{self.host}"
-            name = self.value("--probe")
+        backend, usb_probe, host, name = self.where
+        if backend == "probe":
+            if usb_probe:
+                return "kvasir usb" if usb_probe == "any" else f"kvasir usb:{usb_probe.upper()}"
+            if host:
+                return f"kvasir host:{host}"
             return f"kvasir net:{name}" if name else "kvasir net"
-        return f"ip:{self.host}" if self.host else (self.value("--probe") or "(any usb)")
+        return f"ip:{host}" if host else (name or "(any usb)")
 
     @property
     def where(self) -> Where:
-        """The probe its arguments name, to compare with a tree's (uc_log_printer_probe)."""
-        return Where(self.backend, self.usb_probe, self.host, self.value("--probe") or "")
+        """The probe it is on, to compare with a tree's (uc_log_printer_probe). Without a window: the one its arguments
+        name. In a window a person connects it to another one, of either kind, and its arguments stay: such a printer
+        is asked, and only one that does not answer is taken by them."""
+        started = where(self.argv)
+        return told_where(self, started) if self.has_window else started
 
     @property
     def has_window(self) -> bool:
@@ -115,6 +118,34 @@ class Printer(typing.NamedTuple):
 
     def alive(self) -> bool:
         return runs(self.pid)
+
+
+# what the printers with a window answered told_where, by their control socket: (when, the answer; None: it did not say)
+_told: dict[Path, tuple[float, Now | None]] = {}
+# how long an answer holds: a command compares a printer's probe many times over at one moment, and one that watches a
+# board for long must see a person connect to another
+TOLD_SECONDS = 0.5
+
+
+# how long a command that changes the board waits for a printer to say which board that is
+ACT_TOLD_TIMEOUT = 10.0
+
+
+def told_where(p: Printer, started: Where) -> Where:
+    """The probe printer `p` says it is on, `started` when it does not say - to list and to look; what changes a board
+    asks anew (check_serving). One that hangs is waited for once."""
+    if p.log_dir is None:
+        return started
+    control = control_socket_path(p.log_dir)
+    at, told = _told.get(control, (None, None))
+    if at is None or (told is not None and time.monotonic() - at >= TOLD_SECONDS):
+        try:
+            told = where_now(request(control, req_status(), 2))
+        except (ControlError, KeyError, OSError):
+            told = None
+        _told[control] = time.monotonic(), told
+    # (never connected elsewhere: as its arguments name it, for a message)
+    return told.where if told and told.changes else started
 
 
 def printers() -> list[Printer]:
@@ -139,7 +170,7 @@ def printers_of(tree: "Tree") -> list[Printer]:
 
 
 def on_probe_of(tree: Tree, p: Printer) -> tuple[str, str] | None:
-    """Printer `p` and the probe a printer of `tree` sits on, as far as p's arguments say: ("held", why) - p has
+    """Printer `p` and the probe a printer of `tree` sits on, as far as the names say: ("held", why) - p has
     that probe to itself, none starts beside it; ("shared", why) - p is one client of it, a Kvasir debug probe on
     the network, which takes several; None - another probe."""
     if p.backend == "probe" or tree.backend == "probe":
@@ -151,7 +182,7 @@ def on_probe_of(tree: Tree, p: Printer) -> tuple[str, str] | None:
             return "held", (f"{tree.probe_text} is held by printer {p.pid}: {p.command_line[:120]}\n"
                             "  on USB one program has a Kvasir probe; over the network several printers share it "
                             "(--debug-probe net / host:<address>, or KVASIR_DEBUG_PROBE of the tree)")
-        if not tree.usb_probe and not p.usb_probe and (tree.host, tree.probe) == (p.host, p.value("--probe") or ""):
+        if not tree.usb_probe and not p.usb_probe and (tree.host, tree.probe) == (p.host, p.where.probe):
             return "shared", f"printer {p.pid} is another client of {tree.probe_text}"
         return None
     other = p.probe
@@ -186,9 +217,10 @@ def same_where(mine: Where, theirs: Where) -> str:
     is the one probe that is there."""
     if mine.backend == theirs.backend == "jlink" and not (mine.host or theirs.host):
         on_usb = probes_on_usb()
-        answer = compare(mine._replace(probe=jlink_serial(mine.probe, on_usb)),
-                         theirs._replace(probe=jlink_serial(theirs.probe, on_usb)))
-        return SAME if answer == UNKNOWN and len(on_usb) == 1 else answer
+        # (no name with one there is that one - not whichever the other name means, a J-Link on the network has one too)
+        only = on_usb[0][0] if len(on_usb) == 1 else ""
+        return compare(mine._replace(probe=jlink_serial(mine.probe, on_usb) or only),
+                       theirs._replace(probe=jlink_serial(theirs.probe, on_usb) or only))
     answer = compare(mine, theirs)
     if answer == UNKNOWN and mine.usb_probe and theirs.usb_probe and len(debug_probes_on_usb()) <= 1:
         return SAME
@@ -197,30 +229,63 @@ def same_where(mine: Where, theirs: Where) -> str:
 
 def serving_elsewhere(tree: Tree) -> list[str]:
     """One sentence for every printer that serves the target (its log directory) from another probe than the tree's
-    target is on now: the tree was pointed at another probe after it started, or this call names one (--debug-probe,
-    --jlink)."""
+    target is on now: the tree was pointed at another probe after it started, a person connected it to another one in
+    its window, or this call names one (--debug-probe, --jlink)."""
     return [f"printer {p.pid} serves {tree.target} on {p.where.text}, and {tree.target} is on {tree.probe_text} now"
             for p in printers_of(tree) if same_probe(tree, p) == OTHER]
 
 
 def check_serving(tree: Tree, acts: bool) -> None:
     """Every command goes through the printer that serves the target - which is found by its log directory, on
-    whatever probe it was started. On another probe than the tree's it has another board (or another way to this
+    whatever probe it is. On another probe than the tree's it has another board (or another way to this
     one): a command that changes the board is refused, one that looks says whose answers these are."""
+    cure = (f"Stop it first (kvasir_bench.py printer stop {tree.build} {tree.target}; one with a window: close it, or "
+            "connect it back there) - the command then starts a printer on the tree's probe")
     for text in serving_elsewhere(tree):
         if acts:
-            refuse(f"{text}: through it this would change the board on ITS probe. Stop it first (kvasir_bench.py "
-                   f"printer stop {tree.build} {tree.target}; one with a window: close it) - the command then "
-                   "starts a printer on the tree's probe")
+            refuse(
+                f"{text}: through it this would change the board on ITS probe. {cure}")
         note(f"{text}: what follows comes from that printer")
+    if not acts:
+        return
+    # A window connects to another probe at any time. So it is asked now, and the request that follows carries the
+    # number of the connection looked at: the printer refuses it when that is over (tree.changes, req_flash). And once
+    # it was connected elsewhere, "the names do not tell" is no yes any more.
+    tree.changes = None
+    for p in printers_of(tree):
+        if not p.has_window or p.log_dir is None:
+            continue
+        try:
+            now = where_now(
+                request(control_socket_path(p.log_dir), req_status(), ACT_TOLD_TIMEOUT))
+        except (ControlError, KeyError, OSError) as e:
+            refuse(f"printer {p.pid} has a window and does not say which probe it is on ({type(e).__name__}: {e}): it "
+                   "may be another board's. Is it an older program, close it and start it anew")
+        if now.changes and not certainly_on(tree, now):
+            refuse(f"printer {p.pid} was connected to {now.where.text} in its window, and {tree.target} is on "
+                   f"{tree.probe_text}: nothing says that this is the same board. {cure}")
+        tree.changes = now.changes
+
+
+def certainly_on(tree: Tree, now: Now) -> bool:
+    """Whether the probe a printer says it is on is the tree's: by its name, or by the serial number of its session."""
+    if same_where(tree.where, now.where) == SAME:
+        return True
+    mine = tree.where
+    if mine.backend != "probe" or now.where.backend != "probe" or not now.serial or mine.usb_probe:
+        return False
+    # an address and a name: the serial number there, as a search tells it
+    probes = debug_probes([], debug_probes_on_net(tree.build / PROBE_TOOL))
+    there = [p.serial for p in probes
+             if (p.at(mine.host) if mine.host else mine.probe in (p.name, p.serial, p.serial.lower()))]
+    return there == [f"{now.serial:08X}"]
 
 
 def told_serial(tree: Tree, p: Printer) -> str:
     """The serial number of the Kvasir probe printer `p` had its last session with, as it answers itself - 8 hex
-    digits, upper case; "" for a printer on a J-Link, one that does not answer, and one without a session so far. Nor
-    does one with a window tell: a person connects it to another probe there, and its arguments, which say where it
-    sits (Printer.where), stay. A command asks each printer once: one that hangs is waited for."""
-    if p.backend != "probe" or p.has_window or p.log_dir is None:
+    digits, upper case; "" for a printer on a J-Link, one that does not answer, and one without a session so far. A
+    command asks each printer once: one that hangs is waited for."""
+    if p.backend != "probe" or p.log_dir is None:
         return ""
     if p.pid not in tree.serials:
         try:
@@ -722,17 +787,20 @@ class DebugProbe(typing.NamedTuple):
     # False: its firmware speaks another version of the probe protocol than this tree's uc_log_probe_tool
     same_protocol: bool = True
 
+    def at(self, host: str) -> bool:
+        """Whether `--host` names it: an address or address:port ([v6]:port); the probe says its address alone."""
+        return bool(self.address) and host in (self.address, f"{self.address}:{self.control_port}",
+                                               f"[{self.address}]:{self.control_port}")
+
     def held_by(self, p: Printer, alone_on_usb: bool, alone_on_net: bool) -> bool:
-        """Whether printer `p` sits on this probe, from its argv."""
+        """Whether printer `p` sits on this probe, by the name it has for it."""
         if p.backend != "probe":
             return False
         if p.usb_probe:
             return bool(self.usb) and (p.usb_probe.upper() == self.serial or (p.usb_probe == "any" and alone_on_usb))
         if p.host:
-            # `--host` carries an address or address:port ([v6]:port); the probe says its address alone
-            return bool(self.address) and p.host in (self.address, f"{self.address}:{self.control_port}",
-                                                     f"[{self.address}]:{self.control_port}")
-        name = p.value("--probe")
+            return self.at(p.host)
+        name = p.where.probe
         if name:
             return bool(self.address) and name in (self.name, self.serial, self.serial.lower())
         return bool(self.address) and alone_on_net

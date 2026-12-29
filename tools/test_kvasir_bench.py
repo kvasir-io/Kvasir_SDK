@@ -732,7 +732,7 @@ class ResetLine(unittest.TestCase):
                 unittest.mock.patch.object(commands, "request", side_effect=lambda c, r, **_: sent.append(r) or {}), \
                 contextlib.redirect_stdout(io.StringIO()):
             commands.reset(fake_session(types.SimpleNamespace(
-                probe_text="probe 'any'"), control="sock"), args)
+                probe_text="probe 'any'", changes=None), control="sock"), args)
         self.assertEqual(sent, [{"cmd": "reset", "line": True}])
 
 
@@ -1419,7 +1419,9 @@ class FakeBoard:
         self.rows = [printer_row(300, ["uc_log_printer", *probe, "--log_dir", str(self.log_dir),
                                        *([] if window else ["--disable_ui"])])]
         # probe_serial 0: no session with its probe yet
+        # connection: never another one than its arguments name (changes 0; then nothing else of it counts)
         self.status = {"started_us": 1000, "log_seq": 10, "probe_serial": 0,
+                       "connection": {"backend": "jlink", "by": "usb", "host": "", "probe": "", "changes": 0},
                        "firmware": {"state": "match", "build": 0}}
         self.answers = {}
         self.asked, self.killed = [], []
@@ -2390,10 +2392,15 @@ class Claim(unittest.TestCase):
             self.assertEqual(said.count(
                 "may be on the same probe"), maybe, said)
 
-    def test_a_window_does_not_tell_whose_address_it_is(self):
-        """Its arguments say where it was started; the probe it answers for is the one it was connected to since."""
-        for window, claimed, code, maybe in ((True, "usb:0BADF00D", 0, 1), (True, "usb:0BADF11D", 0, 1),
-                                             (False, "usb:0BADF00D", 0, 0), (False, "usb:0BADF11D", 4, 0)):
+    def test_a_window_tells_whose_address_it_is(self):
+        """As a printer without one - and where a person connected it to another probe, it is that probe's printer: what
+        it was started with, the address used here, is nobody's then."""
+        on_usb = {"backend": "probe", "by": "usb",
+                  "host": "", "probe": "0BADF11D", "changes": 1}
+        for window, now, claimed, code, maybe in (
+                (False, None, "usb:0BADF00D", 0, 0), (False, None, "usb:0BADF11D", 4, 0),
+                (True, None, "usb:0BADF00D", 0, 0), (True, None, "usb:0BADF11D", 4, 0),
+                (True, on_usb, "usb:0BADF11D", 0, 1), (True, on_usb, "usb:0BADF00D", 0, 1)):
             board = FakeBoard(self)
             other = board.build / "rtt_log" / "other"
             board.log_dir.rename(other)
@@ -2402,14 +2409,16 @@ class Claim(unittest.TestCase):
                                             "--log_dir", str(other), *([] if window else ["--disable_ui"])])]
             board.on_usb = self.USB
             board.status["probe_serial"] = 0x0BADF11D
+            if now:
+                board.status["connection"] = now
             self.assertEqual(board.run(
                 "claim", "--for", "2h", "--debug-probe", claimed, as_=board.OTHER_CLAUDE)[0], 0)
             with unittest.mock.patch.object(printer, "need_printer", return_value=board.build / "sock"):
                 got, said = board.run(
                     "reset", "--debug-probe", "host:192.0.2.7")
-            self.assertEqual(got, code, (window, claimed, said))
+            self.assertEqual(got, code, (window, now, claimed, said))
             self.assertEqual(said.count("may be the same probe"),
-                             maybe, (window, claimed, said))
+                             maybe, (window, now, claimed, said))
 
     def test_a_printer_on_whichever_probe_tells_which(self):
         """Two of them on USB: "any" does not say which, and no other printer's answer may stand for it."""
@@ -2460,8 +2469,8 @@ class Claim(unittest.TestCase):
         board = FakeBoard(self)
         said = board.run("claim", "--for", "2h",
                          "--debug-probe", "usb:0BADF00D")[1]
-        self.assertIn("is refused where its serial number is known - from the name, or from a printer without a window "
-                      "that sits on the probe - and else only told of this claim", " ".join(said.split()))
+        self.assertIn("is refused where its serial number is known - from the name, or from a printer that "
+                      "sits on the probe - and else only told of this claim", " ".join(said.split()))
 
     def test_a_printer_that_does_not_answer_tells_nothing(self):
         def told(*words):
@@ -2516,22 +2525,36 @@ class Claim(unittest.TestCase):
 
 class ServingPrinterProbe(unittest.TestCase):
     """Every command goes through the printer that serves the target - found by its log directory, whatever probe it
-    was started on. On another probe than the tree's (the tree was pointed elsewhere since, or the call names one):
-    a command that changes the board is refused, one that only looks says whose answers these are."""
+    was started on. On another probe than the tree's (the tree was pointed elsewhere since, a person connected the
+    printer to another one in its window, or the call names one): a command that changes the board is refused, one that only looks says whose answers these are."""
 
-    def need(self, tree_args, printer_args, acts, debug_probe=None, jlink=None):
+    def need(self, tree_args, printer_args, acts, debug_probe=None, jlink=None, now=None):
+        """now: the connection the printer answers, as (backend, by, host, probe, serial number) - it was changed over
+        once then; None: never; an exception: it does not answer."""
+        def answered(control, req, *_, **__):
+            if isinstance(now, Exception):
+                raise now
+            if "other" in str(control):
+                raise FileNotFoundError(2, "no printer")
+            self.assertEqual(req, {"cmd": "status"})
+            *place, serial = now or ("jlink", "usb", "", "", 0)
+            return {"cmd": "status", "probe_serial": serial,
+                    "connection": {**dict(zip(("backend", "by", "host", "probe"), place)), "changes": int(bool(now))}}
         with tempfile.TemporaryDirectory() as b:
             Path(b, "CMakeCache.txt").write_text("")
             Path(b, "t.elf").write_text("")
             Path(b, "t.printer_args").write_text(
                 "".join(f"{a}\n" for a in ("--device", "D", *tree_args)))
             tree = trees.Tree(b, "t", debug_probe, jlink=jlink)
+            self.tree = tree
             rows = [printer_row(300, ["uc_log_printer", *printer_args, "--log_dir", str(tree.log_dir)]),
                     printer_row(301, ["uc_log_printer", "--probe", "Elsewhere", "--log_dir", "/other"])]
             with unittest.mock.patch.object(printer, "printers", return_value=rows), \
-                    unittest.mock.patch.object(printer, "probes_on_usb", return_value=[]), \
+                    unittest.mock.patch.object(printer, "probes_on_usb", return_value=self.JLINKS), \
                     unittest.mock.patch.object(printer, "debug_probes_on_usb", return_value=[]), \
+                    unittest.mock.patch.object(printer, "debug_probes_on_net", return_value=self.NETWORK), \
                     unittest.mock.patch.object(printer, "control_socket", return_value=Path(b, "sock")), \
+                    unittest.mock.patch.object(printer, "request", answered), \
                     contextlib.redirect_stderr(io.StringIO()) as err:
                 try:
                     return printer.need_printer(tree, "x", acts) == Path(b, "sock"), err.getvalue()
@@ -2540,6 +2563,9 @@ class ServingPrinterProbe(unittest.TestCase):
 
     USB = ("--backend", "probe", "--usb_probe", "any")
     NET = ("--host", "192.0.2.7", "--backend", "probe")
+    JLINKS = [("123", "J-Link", "Some J-Link")]
+    NETWORK = [{"on": "net", "serial": "0badf00d", "name": "bench", "address": "192.0.2.7", "control_port": 7332},
+               {"on": "net", "serial": "0badf11d", "name": "other", "address": "192.0.2.8", "control_port": 7332}]
 
     def test_on_the_tree_s_probe_nothing_is_said(self):
         for args in (self.USB, self.NET, ("--probe", "Some J-Link"), ()):
@@ -2568,6 +2594,96 @@ class ServingPrinterProbe(unittest.TestCase):
                                    jlink="Another")[0], 4)
         self.assertEqual(self.need(
             self.USB, ("--probe", "Some J-Link"), True, jlink="Some J-Link"), (True, ""))
+
+    def test_a_printer_connected_elsewhere_in_its_window(self):
+        """Its arguments stay what they were: the answer counts, both ways - and with no window nobody asks."""
+        jlink, net = ("--probe", "Some J-Link"), ("probe",
+                                                  "address", "192.0.2.7", "", 0)
+        code, said = self.need(jlink, jlink, True, now=net)
+        self.assertEqual(code, 4)
+        self.assertIn("printer 300 serves t on the Kvasir probe at 192.0.2.7, and t is on probe 'Some J-Link' now",
+                      said)
+        self.assertEqual(self.need(self.NET, jlink, True, now=net), (True, ""))
+        self.assertEqual(self.need(self.USB, jlink, True, now=(
+            "probe", "usb", "", "", 0)), (True, ""))
+        self.assertEqual(self.need(jlink, self.USB, True, now=(
+            "jlink", "usb", "", "Some J-Link", 0)), (True, ""))
+        # the nickname and the serial number a row of the window's list picks it by
+        self.assertEqual(self.need(jlink, self.USB, True, now=(
+            "jlink", "usb", "", "123", 0)), (True, ""))
+        self.assertEqual(
+            self.need(jlink, (*jlink, "--disable_ui"), True, now=net), (True, ""))
+
+    def test_connected_elsewhere_the_names_have_to_tell(self):
+        """What passes for a printer that is where it was started - an address and a name, whichever J-Link there is -
+        is no yes for one somebody connected to another probe: its serial number says it, or the command is refused."""
+        for tree_args, now, code in (
+                (self.NET, ("probe", "search", "", "0BADF11D", 0x0BADF11D), 4),
+                (self.NET, ("probe", "search", "", "0BADF00D", 0x0BADF00D), True),
+                # the same, no session there yet
+                (self.NET, ("probe", "search", "", "0BADF00D", 0), 4),
+                (("--backend", "probe", "--probe", "bench"),
+                 ("probe", "search", "", "0BADF00D", 0x0BADF00D), True),
+                (("--backend", "probe", "--probe", "0badf00d"),
+                 ("probe", "search", "", "0BADF11D", 0x0BADF11D), 4),
+                # on USB and on the network: two ways, as everywhere
+                (("--backend", "probe", "--usb_probe", "0BADF00D"),
+                 ("probe", "search", "", "0BADF00D", 0x0BADF00D), 4),
+                # no J-Link named: the one on USB, not one on the network
+                ((), ("jlink", "usb", "", "999", 999), 4), ((), ("jlink", "usb", "", "123", 123), True)):
+            with self.subTest(tree=tree_args, now=now):
+                got, said = self.need(tree_args, tree_args, True, now=now)
+                self.assertEqual(got, code, said)
+                self.assertTrue(self.need(tree_args, tree_args, False, now=now)[
+                                0], "to look is never refused")
+
+    def test_a_window_that_does_not_say_where_it_is_changes_no_board(self):
+        for silent in (TimeoutError("timed out"), uc_log_client.ControlError("no JSON line")):
+            code, said = self.need(self.NET, self.NET, True, now=silent)
+            self.assertEqual(code, 4)
+            self.assertIn(
+                "printer 300 has a window and does not say which probe it is on", said)
+            self.assertEqual(self.need(self.NET, self.NET,
+                             False, now=silent), (True, ""))
+            self.assertEqual(self.need(
+                self.NET, (*self.NET, "--disable_ui"), True, now=silent), (True, ""))
+
+    def test_the_request_is_for_the_connection_looked_at(self):
+        self.need(self.NET, self.NET, True)
+        self.assertEqual(self.tree.changes, 0)
+        self.need(self.NET, self.USB, True, now=(
+            "probe", "address", "192.0.2.7", "", 0))
+        self.assertEqual(self.tree.changes, 1)
+        self.need(self.NET, (*self.NET, "--disable_ui"), True)
+        self.assertIsNone(self.tree.changes)
+        self.assertEqual(uc_log_client.req_flash(self.tree.changes), {"cmd": "flash"})
+        self.assertEqual(uc_log_client.req_flash(0), {"cmd": "flash", "changes": 0})
+        self.assertEqual(uc_log_client.req_reset(True, 2), {"cmd": "reset", "line": True, "changes": 2})
+
+    def test_a_window_is_asked_again_and_one_that_hangs_once(self):
+        """A command that watches a board for long sees a person connect to another probe."""
+        now, asked = [100.0], []
+        answers = [{"probe_serial": 0,
+                    "connection": {"backend": "jlink", "by": "usb", "host": "", "probe": "A", "changes": 1}},
+                   {"probe_serial": 0,
+                    "connection": {"backend": "probe", "by": "search", "host": "", "probe": "b", "changes": 2}},
+                   TimeoutError("timed out")]
+
+        def answered(control, *_, **__):
+            asked.append(control)
+            answer = answers[len(asked) - 1]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        p = printer_row(300, ["uc_log_printer", "--probe", "Started", "--log_dir", "/window/asked/again"])
+        with unittest.mock.patch.object(printer, "request", answered), \
+                unittest.mock.patch.object(printer.time, "monotonic", lambda: now[0]):
+            self.assertEqual((p.where.probe, p.backend, p.probe, len(asked)), ("A", "jlink", "A", 1))
+            now[0] += printer.TOLD_SECONDS
+            self.assertEqual((p.probe, p.usb_probe, len(asked)), ("kvasir net:b", "", 2))
+            for _ in range(3):
+                now[0] += printer.TOLD_SECONDS
+                self.assertEqual((p.probe, len(asked)), ("Started", 3))
 
     def test_status_shows_it(self):
         with tempfile.TemporaryDirectory() as b:
@@ -2618,7 +2734,7 @@ class ServingPrinterProbe(unittest.TestCase):
 
 class DebugProbesListed(unittest.TestCase):
     """`status`: the Kvasir probes on USB come from sysfs (no tool opens a probe a printer holds), the ones on the
-    network from the named tree's uc_log_probe_tool, and each shows the printers whose argv says they sit on it."""
+    network from the named tree's uc_log_probe_tool, and each shows the printers that sit on it."""
 
     def sysfs(self, root):
         for name, vendor, product_id, serial, product, interfaces in (

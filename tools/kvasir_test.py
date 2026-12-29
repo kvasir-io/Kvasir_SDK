@@ -531,7 +531,7 @@ class PrinterBoard:
         printer.need_ram_image_printer(self.tree, self.control, "flash")
         printer.set_mark(self.tree, self.control)
         try:
-            request(self.control, req_flash(), timeout=150)
+            request(self.control, req_flash(self.tree.changes), timeout=150)
         except ControlError as e:
             fail(f"flash through the printer: {e}")
         print(printer.firmware_line(self.tree, self.control))
@@ -546,7 +546,7 @@ class PrinterBoard:
 
     def reset(self) -> None:
         try:
-            request(self.control, req_reset(), timeout=40)
+            request(self.control, req_reset(changes=self.tree.changes), timeout=40)
         except ControlError as e:
             fail(f"reset through the printer: {e}")
 
