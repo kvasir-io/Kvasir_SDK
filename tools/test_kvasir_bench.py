@@ -2398,8 +2398,10 @@ class Claim(unittest.TestCase):
         on_usb = {"backend": "probe", "by": "usb",
                   "host": "", "probe": "0BADF11D", "changes": 1}
         for window, now, claimed, code, maybe in (
-                (False, None, "usb:0BADF00D", 0, 0), (False, None, "usb:0BADF11D", 4, 0),
-                (True, None, "usb:0BADF00D", 0, 0), (True, None, "usb:0BADF11D", 4, 0),
+                (False, None, "usb:0BADF00D", 0,
+                 0), (False, None, "usb:0BADF11D", 4, 0),
+                (True, None, "usb:0BADF00D", 0,
+                 0), (True, None, "usb:0BADF11D", 4, 0),
                 (True, on_usb, "usb:0BADF11D", 0, 1), (True, on_usb, "usb:0BADF00D", 0, 1)):
             board = FakeBoard(self)
             other = board.build / "rtt_log" / "other"
@@ -2656,9 +2658,12 @@ class ServingPrinterProbe(unittest.TestCase):
         self.assertEqual(self.tree.changes, 1)
         self.need(self.NET, (*self.NET, "--disable_ui"), True)
         self.assertIsNone(self.tree.changes)
-        self.assertEqual(uc_log_client.req_flash(self.tree.changes), {"cmd": "flash"})
-        self.assertEqual(uc_log_client.req_flash(0), {"cmd": "flash", "changes": 0})
-        self.assertEqual(uc_log_client.req_reset(True, 2), {"cmd": "reset", "line": True, "changes": 2})
+        self.assertEqual(uc_log_client.req_flash(
+            self.tree.changes), {"cmd": "flash"})
+        self.assertEqual(uc_log_client.req_flash(0), {
+                         "cmd": "flash", "changes": 0})
+        self.assertEqual(uc_log_client.req_reset(True, 2), {
+                         "cmd": "reset", "line": True, "changes": 2})
 
     def test_a_window_is_asked_again_and_one_that_hangs_once(self):
         """A command that watches a board for long sees a person connect to another probe."""
@@ -2675,12 +2680,15 @@ class ServingPrinterProbe(unittest.TestCase):
             if isinstance(answer, Exception):
                 raise answer
             return answer
-        p = printer_row(300, ["uc_log_printer", "--probe", "Started", "--log_dir", "/window/asked/again"])
+        p = printer_row(300, ["uc_log_printer", "--probe",
+                        "Started", "--log_dir", "/window/asked/again"])
         with unittest.mock.patch.object(printer, "request", answered), \
                 unittest.mock.patch.object(printer.time, "monotonic", lambda: now[0]):
-            self.assertEqual((p.where.probe, p.backend, p.probe, len(asked)), ("A", "jlink", "A", 1))
+            self.assertEqual((p.where.probe, p.backend, p.probe,
+                             len(asked)), ("A", "jlink", "A", 1))
             now[0] += printer.TOLD_SECONDS
-            self.assertEqual((p.probe, p.usb_probe, len(asked)), ("kvasir net:b", "", 2))
+            self.assertEqual((p.probe, p.usb_probe, len(asked)),
+                             ("kvasir net:b", "", 2))
             for _ in range(3):
                 now[0] += printer.TOLD_SECONDS
                 self.assertEqual((p.probe, len(asked)), ("Started", 3))

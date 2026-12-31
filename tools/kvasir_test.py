@@ -546,7 +546,8 @@ class PrinterBoard:
 
     def reset(self) -> None:
         try:
-            request(self.control, req_reset(changes=self.tree.changes), timeout=40)
+            request(self.control, req_reset(
+                changes=self.tree.changes), timeout=40)
         except ControlError as e:
             fail(f"reset through the printer: {e}")
 

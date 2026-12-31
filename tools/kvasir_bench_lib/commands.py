@@ -190,7 +190,8 @@ def reset(s: Session, args) -> None:
     printer.need_ram_image_printer(tree, control, "reset")
     s.mark()
     try:
-        request(control, req_reset(line=args.line, changes=tree.changes), timeout=40)
+        request(control, req_reset(line=args.line,
+                changes=tree.changes), timeout=40)
     except ControlError as e:
         die(f"reset through the printer: {e}")
     print(
